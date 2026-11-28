@@ -180,6 +180,49 @@ for (const mode of ["fullscreen", "maximized"])
     });
 }
 
+test("closing a window whose origin is being removed goes to a regular desktop", () => {
+    const h = setup(), ws = h.workspace, home = ws.currentDesktop;
+    h.addWindow("regular");
+    const app = h.addWindow("app");
+    app.setMaximize(true, true);
+    h.flush();
+    const viewer = h.addWindow("viewer", false, "app");
+    viewer.fullScreen = true;
+    h.flush();
+    const viewerDesktop = viewer.desktops[0];
+    // The origin is retired once the restore animation is over.
+    app.setMaximize(false, false);
+    ws.currentDesktop = viewerDesktop;
+    viewer.close();
+    assert.equal(ws.currentDesktop, home);
+    h.flush();
+    assert.deepEqual(ws.desktops, [home]);
+    assert.equal(ws.currentDesktop, home);
+});
+
+test("closing a window on an adopted drop target goes to a regular desktop", () => {
+    const h = setup(), ws = h.workspace, home = ws.currentDesktop;
+    h.addWindow("regular");
+    const app = h.addWindow("app");
+    app.setMaximize(true, true);
+    h.flush();
+    const appDesktop = ws.currentDesktop;
+    const viewer = h.addWindow("viewer", false, "app");
+    viewer.setMaximize(true, true);
+    h.flush();
+    ws.createDesktop(ws.desktops.length, "Empty");
+    const empty = ws.desktops.at(-1);
+    startDrag(viewer);
+    ws.currentDesktop = empty;
+    viewer.desktops = [empty];
+    finishDrag(viewer, false);
+    h.flush();
+    assert.deepEqual(viewer.desktops, [empty]);
+    assert.deepEqual(ws.desktops, [home, appDesktop, empty]);
+    viewer.close();
+    assert.equal(ws.currentDesktop, home, "The desktop it was first maximized from is not its origin anymore");
+});
+
 test("closing a window whose origin is gone goes to a regular desktop", () => {
     const h = setup(), ws = h.workspace, home = ws.currentDesktop;
     h.addWindow("regular");

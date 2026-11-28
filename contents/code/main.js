@@ -567,7 +567,9 @@ function cleanupClosedWindow(window)
 
         if (wasCurrent)
         {
-            const origin = workspace.desktops.find(d => d.id === state.originDesktopId);
+            // An origin that is about to be removed is no place to return to.
+            const origin = workspace.desktops.find(d =>
+                d.id === state.originDesktopId && !pendingDesktopRemovals.has(d.id));
 
             workspace.currentDesktop = origin || workspace.desktops[getUnmanagedDesktopNumber()];
         }
