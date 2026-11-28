@@ -1000,36 +1000,58 @@ function isNamedAfterWindow(desktop)
         isOnDesktop(window, desktop.id) && String(window.caption) === desktop.name);
 }
 
+// Whether the window is in a state that gives it a dedicated desktop.
+function wantsDedicatedDesktop(window)
+{
+    return (handleMaximized && isWindowMaximized(window)) ||
+           (handleFullscreen && window.fullScreen);
+}
+
+// Whether the window is the only one in its activities that the desktop can
+// be dedicated to. Regular windows that may open on a dedicated desktop are
+// allowed next to it: those of the same app, or any if desktops are not
+// exclusive.
+function isOnlyOwner(desktop, window)
+{
+    const activities = getActivities(window);
+    const windowClass = getWindowClass(window);
+
+    return !workspace.windowList().some(other =>
+        other.internalId !== window.internalId &&
+        !other.desktopWindow &&
+        !other.dock &&
+        isOnDesktop(other, desktop.id) &&
+        shareActivity(getActivities(other), activities) &&
+        (wantsDedicatedDesktop(other) ||
+         (exclusiveDesktops && getWindowClass(other) !== windowClass)));
+}
+
 //
-// When the script starts, a maximized or fullscreen window that has a desktop
-// to itself is taken to be on its dedicated desktop if that desktop is named
-// after a window on it and is not the first one. This restores the dedicated
-// desktops after the script was reloaded, which happens whenever its settings
-// change. Returns whether the desktop was taken.
+// When the script starts, a maximized or fullscreen window is taken to be on
+// its dedicated desktop if no other window can own that desktop, and the
+// desktop is named after a window on it and is not the first one. This
+// restores the dedicated desktops after the script was reloaded, which
+// happens whenever its settings change. Returns whether the desktop was taken.
 //
 function adoptExistingDesktop(window)
 {
     const state = findState(window);
 
     if (!state || window.minimized || window.desktops.length !== 1 ||
+        !wantsDedicatedDesktop(window) ||
         (enableIfOnlyOne && workspace.screens.length > 1))
     {
         return false;
     }
 
-    const maximized = handleMaximized && isWindowMaximized(window);
-
-    if (!maximized && !(handleFullscreen && window.fullScreen))
-        return false;
-
     const desktop = window.desktops[0];
 
-    if (isFirstDesktop(desktop) || !isNamedAfterWindow(desktop) || !isDesktopFree(desktop, window))
+    if (isFirstDesktop(desktop) || !isNamedAfterWindow(desktop) || !isOnlyOwner(desktop, window))
         return false;
 
     logWindow(window, "Keeping its desktop as dedicated desktop.");
 
-    if (maximized)
+    if (handleMaximized && isWindowMaximized(window))
         state.maximizedMode = MAXIMIZED;
 
     dedicateDesktop(window, state, desktop, "");

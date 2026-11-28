@@ -760,7 +760,23 @@ test("a fullscreen window alone on a desktop keeps it when the script starts", (
     assert.deepEqual(ws.desktops, [home]);
 });
 
-for (const reason of ["first desktop", "own name", "not alone", "not maximized", "minimized", "several monitors"])
+for (const exclusive of [true, false])
+{
+    test(`a regular window that may share the desktop does not keep it from being taken at start: exclusiveDesktops=${exclusive}`, () => {
+        const { h, ws, home, d2, w } = setupStarted((s, ws, addWindow) => {
+            s.w.setMaximize(true, true);
+            // With exclusive desktops, only windows of the same app open there.
+            s.companion = addWindow("companion", false, exclusive ? "app" : "other");
+        }, { exclusiveDesktops: exclusive });
+        ws.currentDesktop = d2;
+        w.setMaximize(false, false);
+        h.flush();
+        assert.deepEqual(ws.desktops, [home], "It was the dedicated desktop and is removed");
+        assert.deepEqual(w.desktops, [home]);
+    });
+}
+
+for (const reason of ["first desktop", "own name", "not alone", "two maximized windows", "not maximized", "minimized", "several monitors"])
 {
     test(`a desktop is not taken when the script starts: ${reason}`, () => {
         const { h, ws, home, d2, w } = setupStarted((s, ws, addWindow) => {
@@ -772,6 +788,7 @@ for (const reason of ["first desktop", "own name", "not alone", "not maximized",
             // A desktop the user set up, with a single maximized window on it.
             if (reason === "own name") s.d2.name = "Mail";
             if (reason === "not alone") addWindow("other");
+            if (reason === "two maximized windows") addWindow("second", false, "app").setMaximize(true, true);
             if (reason !== "not maximized") s.w.setMaximize(true, true);
             if (reason === "minimized") s.w.minimized = true;
             if (reason === "several monitors") ws.screens.push({});
