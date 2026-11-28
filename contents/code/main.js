@@ -54,7 +54,8 @@ const savedData = new Map();
 const pendingDesktopRemovals = new Set();
 
 // Names of dedicated desktops from before they were dedicated, by desktop id,
-// for when they stay as regular desktops. Empty for created desktops.
+// for when they stay as regular desktops. An empty name marks a desktop the
+// script created, which is removed once no window uses it anymore.
 const regularNames = new Map();
 
 // A QTimer referenced only by a local variable can be garbage-collected
@@ -481,13 +482,18 @@ function removeManagedDesktop(desktop)
         regularNames.delete(id);
 }
 
-// Removes a desktop that is no longer dedicated to the given window.
+// Removes a desktop that is no longer dedicated to the given window, unless
+// another activity still uses it. Returns whether it was kept.
 function retireDesktop(desktop, windowId, activities)
 {
-    if (isUsedByOtherActivity(desktop, windowId, activities))
-        renameReleasedDesktop(desktop);
-    else
+    if (!isUsedByOtherActivity(desktop, windowId, activities))
+    {
         removeManagedDesktop(desktop);
+        return false;
+    }
+
+    renameReleasedDesktop(desktop);
+    return true;
 }
 
 function dedicateDesktop(window, state, desktop, regularName)
@@ -555,10 +561,15 @@ function moveToDesktop(window, newDesktop, oldDesktop) {
 
         const source = workspace.desktops.find(desktop => desktop.id === oldDesktopId);
 
-        if (source)
-            retireDesktop(source, windowId, activities);
+        const kept = source !== undefined && retireDesktop(source, windowId, activities);
 
         pendingDesktopRemovals.delete(oldDesktopId);
+
+        removeAbandonedDesktops();
+
+        // A source that was kept is a regular desktop only from here on.
+        if (kept && enablePanelVisibility)
+            updatePanelVisibility();
 
     });
 }
@@ -705,11 +716,17 @@ function cleanupClosedWindow(window)
 
     if (desktop)
     {
-        retireDesktop(desktop, window.internalId, activities);
+        const kept = retireDesktop(desktop, window.internalId, activities);
 
         if (wasCurrent)
             workspace.currentDesktop = workspace.desktops[getUnmanagedDesktopNumber(activities)];
+
+        // A desktop that was kept is not left through a desktop switch.
+        if (kept && enablePanelVisibility)
+            updatePanelVisibility();
     }
+
+    removeAbandonedDesktops(window.internalId);
 
     purgeState(window);
 }
@@ -740,11 +757,48 @@ function renameReleasedDesktop(desktop)
         }
     }
 
-    if (!regularNames.has(desktop.id))
+    const name = regularNames.get(desktop.id);
+
+    if (name === undefined)
         return;
 
-    desktop.name = regularNames.get(desktop.id) || "Desktop " + desktop.x11DesktopNumber;
-    regularNames.delete(desktop.id);
+    desktop.name = name || "Desktop " + desktop.x11DesktopNumber;
+
+    // A desktop the script created stays marked until it is removed.
+    if (name)
+        regularNames.delete(desktop.id);
+}
+
+//
+// Removes the desktops the script created that no window uses anymore. Such a
+// desktop outlives its window while windows of another activity are on it.
+// The window that is being closed, if any, does not count.
+//
+function removeAbandonedDesktops(closingId)
+{
+    for (const [id, name] of Array.from(regularNames))
+    {
+        const desktop = workspace.desktops.find(d => d.id === id);
+
+        if (!desktop)
+        {
+            regularNames.delete(id);
+            continue;
+        }
+
+        if (name !== "" ||
+            isFirstDesktop(desktop) ||
+            isManagedDesktop(desktop) ||
+            hasIncomingWindow(desktop) ||
+            workspace.windowList().some(w =>
+                w.internalId !== closingId && !w.desktopWindow && !w.dock && isOnDesktop(w, id)))
+        {
+            continue;
+        }
+
+        regularNames.delete(id);
+        workspace.removeDesktop(desktop);
+    }
 }
 
 //
@@ -846,10 +900,10 @@ function isFirstDesktop(desktop)
 
 //
 // Returns the window's current desktop if it can become the window's
-// dedicated desktop instead of creating a new one, otherwise null. That is
-// the case for an empty desktop a maximized window was just dropped on and,
-// with reuseOtherActivityDesktops, for a desktop that only other activities
-// use.
+// dedicated desktop instead of creating a new one, otherwise null. A desktop
+// that other activities use is taken unless it is the first one. Any other
+// desktop is only taken if it is empty and the maximized window was just
+// dropped on it.
 //
 function adoptableDesktop(window, state)
 {
@@ -857,14 +911,11 @@ function adoptableDesktop(window, state)
         return null;
 
     const desktop = window.desktops[0];
-    const reusable = !window.fullScreen &&
-                     !isFirstDesktop(desktop) &&
-                     isUsedByOtherActivity(desktop, window.internalId, getActivities(window));
+    const shared = isUsedByOtherActivity(desktop, window.internalId, getActivities(window));
+    const allowed = shared ? !isFirstDesktop(desktop)
+                           : desktop.id === state.dropDesktopId;
 
-    if (!reusable && desktop.id !== state.dropDesktopId)
-        return null;
-
-    return isDesktopFree(desktop, window) ? desktop : null;
+    return allowed && isDesktopFree(desktop, window) ? desktop : null;
 }
 
 // Whether the window would have the desktop to itself in its activities.
@@ -886,7 +937,7 @@ function isDesktopFree(desktop, window)
 //
 function findSharedDesktop(window)
 {
-    if (!reuseOtherActivityDesktops || window.fullScreen)
+    if (!reuseOtherActivityDesktops)
         return null;
 
     const activities = getActivities(window);
@@ -1078,14 +1129,19 @@ function activitiesChanged(window)
 
     state.dedicatedDesktop = null;
 
-    if (!isManagedDesktop(desktop, getActivities(window)))
+    if (isManagedDesktop(desktop, getActivities(window)))
+    {
+        renameReleasedDesktop(desktop);
+        evaluateWindow(window);
+    }
+    else
     {
         state.dedicatedDesktop = desktop;
-        return;
     }
 
-    renameReleasedDesktop(desktop);
-    evaluateWindow(window);
+    // Whether the desktop is dedicated in the current activity may differ now.
+    if (enablePanelVisibility)
+        updatePanelVisibility();
 }
 
 function windowCaptionChanged(window)
