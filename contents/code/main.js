@@ -4,6 +4,7 @@
 
 const handleFullscreen      = readConfig("handleFullscreen", true);
 const handleMaximized       = readConfig("handleMaximized", true);
+const reuseOtherActivityDesktops = readConfig("reuseOtherActivityDesktops", false);
 const closeEmptyAfterDrag   = readConfig("closeEmptyAfterDrag", false);
 const moveToLast            = readConfig("moveToLast", false);
 const enableIfOnlyOne       = readConfig("enableIfOnlyOne", false);
@@ -51,6 +52,10 @@ function logWindow(window, message)
 
 const savedData = new Map();
 const pendingDesktopRemovals = new Set();
+
+// Names of dedicated desktops from before they were dedicated, by desktop id,
+// for when they stay as regular desktops. Empty for created desktops.
+const regularNames = new Map();
 
 // A QTimer referenced only by a local variable can be garbage-collected
 // before it fires, so pending timers are kept here until their callback ran.
@@ -210,30 +215,30 @@ function getWindowClass(window)
     return window.resourceClass.toString().toLowerCase();
 }
 
-function getUnmanagedDesktopNumber()
+function getUnmanagedDesktopNumber(activities)
 {
     if (!useAbsoluteEnds)
     {
         for (let i = workspace.currentDesktop.x11DesktopNumber - 2; i >= 0; i--)
         {
-            if (!isManagedDesktop(workspace.desktops[i]))
+            if (!isManagedDesktop(workspace.desktops[i], activities))
                 return i;
         }
     }
 
-    const index = workspace.desktops.findIndex(desktop => !isManagedDesktop(desktop));
+    const index = workspace.desktops.findIndex(desktop => !isManagedDesktop(desktop, activities));
 
     if (index >= 0)
         return index;
 
     workspace.createDesktop(0, "");
-    if (isManagedDesktop(workspace.desktops[0]))
+    if (isManagedDesktop(workspace.desktops[0], activities))
         throw new Error("Cannot create an unmanaged desktop");
 
     return 0;
 }
 
-function getNextDesktopNumber()
+function getNextDesktopNumber(activities)
 {
     if (moveToLast)
     {
@@ -242,7 +247,7 @@ function getNextDesktopNumber()
             // Try to find the end of the current block of managed desktops
             for (let i = workspace.currentDesktop.x11DesktopNumber; i < workspace.desktops.length; ++i)
             {
-                if (!isManagedDesktop(workspace.desktops[i]))
+                if (!isManagedDesktop(workspace.desktops[i], activities))
                     return i;
             }
         }
@@ -255,6 +260,64 @@ function getNextDesktopNumber()
         // is 0-indexed, so one is already added.
         return workspace.currentDesktop.x11DesktopNumber;
     }
+}
+
+//
+// Activities
+//
+// Virtual desktops exist in every activity, but a window only occupies its
+// desktop in the activities it is on. With reuseOtherActivityDesktops,
+// desktops are therefore judged per activity: a dedicated desktop is a regular
+// one in the other activities. Without it, all windows count as sharing an
+// activity.
+//
+
+// An empty list means all activities.
+function getActivities(window)
+{
+    return Array.from(window.activities || []);
+}
+
+function getCurrentActivities()
+{
+    return workspace.currentActivity ? [workspace.currentActivity] : [];
+}
+
+function shareActivity(a, b)
+{
+    return !reuseOtherActivityDesktops ||
+           a.length === 0 ||
+           b.length === 0 ||
+           a.some(activity => b.includes(activity));
+}
+
+function isOnCurrentActivity(window)
+{
+    return shareActivity(getActivities(window), getCurrentActivities());
+}
+
+function findWindow(id)
+{
+    return workspace.windowList().find(window => window.internalId === id) || null;
+}
+
+// Whether the window with this id is on one of the activities.
+// Without activities, any window is.
+function isOnActivities(id, activities)
+{
+    if (!reuseOtherActivityDesktops || !activities)
+        return true;
+
+    const window = findWindow(id);
+
+    return !window || shareActivity(getActivities(window), activities);
+}
+
+// Switches to the desktop unless the window is on another activity only.
+function followWindow(window, desktop)
+{
+    if (isOnCurrentActivity(window))
+        workspace.currentDesktop = desktop;
 }
 
 //
@@ -337,7 +400,9 @@ function delayedCall(delay, fn)
 // Desktop management
 //
 
-function isManagedDesktop(desktop)
+// Whether the desktop is dedicated to a window on one of the activities,
+// or to any window if no activities are given.
+function isManagedDesktop(desktop, activities)
 {
     if (!desktop)
         return false;
@@ -345,21 +410,46 @@ function isManagedDesktop(desktop)
     if (pendingDesktopRemovals.has(desktop.id))
         return true;
 
-    for (const state of savedData.values())
+    for (const [windowId, state] of savedData)
     {
         if (!state.dedicatedDesktop)
             continue;
 
-        if (state.dedicatedDesktop.id === desktop.id)
+        if (state.dedicatedDesktop.id === desktop.id &&
+            isOnActivities(windowId, activities))
             return true;
     }
 
     return false;
 }
 
+// Whether the desktop must outlive its dedication to the given window because
+// another activity uses it as well.
+function isUsedByOtherActivity(desktop, windowId, activities)
+{
+    if (!reuseOtherActivityDesktops)
+        return false;
+
+    return workspace.windowList().some(other => {
+
+        if (other.internalId === windowId || other.desktopWindow || other.dock)
+            return false;
+
+        const state = findState(other);
+
+        if (state && state.dedicatedDesktop && state.dedicatedDesktop.id === desktop.id)
+            return true;
+
+        return !shareActivity(getActivities(other), activities) &&
+               (isOnDesktop(other, desktop.id) ||
+                (state !== null && state.moveDestinationId === desktop.id));
+
+    });
+}
+
 function createManagedDesktop(window)
 {
-    const index = getNextDesktopNumber();
+    const index = getNextDesktopNumber(getActivities(window));
     const existingIds = new Set(workspace.desktops.map(desktop => desktop.id));
 
     workspace.createDesktop(index, window.caption.toString());
@@ -378,11 +468,40 @@ function removeManagedDesktop(desktop)
     if (!desktop)
         return;
 
+    const id = desktop.id;
+
     workspace.removeDesktop(desktop);
+
+    // KWin refuses to remove the last desktop.
+    const remaining = workspace.desktops.find(d => d.id === id);
+
+    if (remaining)
+        renameReleasedDesktop(remaining);
+    else
+        regularNames.delete(id);
+}
+
+// Removes a desktop that is no longer dedicated to the given window.
+function retireDesktop(desktop, windowId, activities)
+{
+    if (isUsedByOtherActivity(desktop, windowId, activities))
+        renameReleasedDesktop(desktop);
+    else
+        removeManagedDesktop(desktop);
+}
+
+function dedicateDesktop(window, state, desktop, regularName)
+{
+    if (reuseOtherActivityDesktops && !regularNames.has(desktop.id))
+        regularNames.set(desktop.id, regularName);
+
+    state.resourceClass = getWindowClass(window);
+    state.dedicatedDesktop = desktop;
 }
 
 function moveToDesktop(window, newDesktop, oldDesktop) {
     const windowId = window.internalId;
+    const activities = getActivities(window);
     const state = getState(window);
     const generation = ++state.moveGeneration;
     const newDesktopId = newDesktop.id;
@@ -400,7 +519,7 @@ function moveToDesktop(window, newDesktop, oldDesktop) {
     if (smoothAnimationTime)
         window.onAllDesktops = true;
 
-    workspace.currentDesktop = newDesktop;
+    followWindow(window, newDesktop);
 
     delayedCall(smoothAnimationTime, function() {
 
@@ -416,9 +535,9 @@ function moveToDesktop(window, newDesktop, oldDesktop) {
                     // The retired source must not be selected as the replacement.
                     const source = workspace.desktops.find(desktop => desktop.id === oldDesktopId);
                     if (source)
-                        removeManagedDesktop(source);
+                        retireDesktop(source, windowId, activities);
 
-                    destination = workspace.desktops[getUnmanagedDesktopNumber()];
+                    destination = workspace.desktops[getUnmanagedDesktopNumber(activities)];
                 }
 
                 window.onAllDesktops = false;
@@ -437,7 +556,7 @@ function moveToDesktop(window, newDesktop, oldDesktop) {
         const source = workspace.desktops.find(desktop => desktop.id === oldDesktopId);
 
         if (source)
-            removeManagedDesktop(source);
+            retireDesktop(source, windowId, activities);
 
         pendingDesktopRemovals.delete(oldDesktopId);
 
@@ -468,14 +587,13 @@ function moveToNewDesktop(window)
 
     try
     {
-        const dropDesktop = adoptableDropDesktop(window, state);
+        const ownDesktop = adoptableDesktop(window, state);
 
-        if (dropDesktop)
+        if (ownDesktop)
         {
-            logWindow(window, "Adopting the drop target as dedicated desktop.");
+            logWindow(window, "Adopting the current desktop as dedicated desktop.");
 
-            state.resourceClass = getWindowClass(window);
-            state.dedicatedDesktop = dropDesktop;
+            dedicateDesktop(window, state, ownDesktop, ownDesktop.name);
             updateDedicatedDesktopName(window);
 
             if (enablePanelVisibility)
@@ -484,7 +602,18 @@ function moveToNewDesktop(window)
             return;
         }
 
-        state.resourceClass = getWindowClass(window);
+        const sharedDesktop = findSharedDesktop(window);
+
+        if (sharedDesktop)
+        {
+            logWindow(window, "Sharing a desktop that only another activity uses.");
+
+            dedicateDesktop(window, state, sharedDesktop, sharedDesktop.name);
+            updateDedicatedDesktopName(window);
+
+            moveToDesktop(window, sharedDesktop);
+            return;
+        }
 
         const desktop = createManagedDesktop(window);
 
@@ -494,7 +623,7 @@ function moveToNewDesktop(window)
             return;
         }
 
-        state.dedicatedDesktop = desktop;
+        dedicateDesktop(window, state, desktop, "");
 
         moveToDesktop(window, desktop);
     }
@@ -518,18 +647,36 @@ function restoreDesktop(window)
         return;
 
     const currentDesktop = state.dedicatedDesktop;
+    const activities = getActivities(window);
 
     logWindow(window, "Restoring to unmanaged desktop.");
 
     try
     {
-        const desktop = workspace.desktops[getUnmanagedDesktopNumber()];
+        // A desktop that another activity keeps is a regular one for this
+        // window from now on, and may be the one it is restored to.
+        if (isUsedByOtherActivity(currentDesktop, window.internalId, activities))
+            state.dedicatedDesktop = null;
+
+        const desktop = workspace.desktops[getUnmanagedDesktopNumber(activities)];
 
         //
         // Clear our state first so recursive events
         // don't think we're still managed.
         //
         state.dedicatedDesktop = null;
+
+        if (desktop.id === currentDesktop.id)
+        {
+            logWindow(window, "Staying on the desktop, which is regular again.");
+
+            renameReleasedDesktop(currentDesktop);
+
+            if (enablePanelVisibility)
+                updatePanelVisibility();
+
+            return;
+        }
 
         moveToDesktop(window, desktop, currentDesktop);
     }
@@ -547,7 +694,8 @@ function cleanupClosedWindow(window)
         return;
 
     const desktop = state.dedicatedDesktop;
-    const wasCurrent = desktop && workspace.currentDesktop === desktop;
+    const activities = getActivities(window);
+    const wasCurrent = desktop && workspace.currentDesktop === desktop && isOnCurrentActivity(window);
 
     // The window is already being destroyed, so do not assign any of its
     // properties. Only return the workspace to a valid desktop and remove
@@ -557,10 +705,10 @@ function cleanupClosedWindow(window)
 
     if (desktop)
     {
-        removeManagedDesktop(desktop);
+        retireDesktop(desktop, window.internalId, activities);
 
         if (wasCurrent)
-            workspace.currentDesktop = workspace.desktops[getUnmanagedDesktopNumber()];
+            workspace.currentDesktop = workspace.desktops[getUnmanagedDesktopNumber(activities)];
     }
 
     purgeState(window);
@@ -576,6 +724,29 @@ function updateDedicatedDesktopName(window)
     state.dedicatedDesktop.name = window.caption.toString();
 }
 
+// Renames a desktop that stays after its window gave it up: after the window
+// of another activity it is still dedicated to, otherwise back to its name
+// from before it was dedicated.
+function renameReleasedDesktop(desktop)
+{
+    for (const [windowId, state] of savedData)
+    {
+        const window = findWindow(windowId);
+
+        if (window && state.dedicatedDesktop && state.dedicatedDesktop.id === desktop.id)
+        {
+            desktop.name = window.caption.toString();
+            return;
+        }
+    }
+
+    if (!regularNames.has(desktop.id))
+        return;
+
+    desktop.name = regularNames.get(desktop.id) || "Desktop " + desktop.x11DesktopNumber;
+    regularNames.delete(desktop.id);
+}
+
 //
 // Returns true if the current desktop already
 // belongs to a managed window of the same class.
@@ -584,8 +755,9 @@ function sameClassDesktop(window)
 {
     const windowClass = getWindowClass(window);
     const currentDesktop = workspace.currentDesktop;
+    const activities = getActivities(window);
 
-    for (const state of savedData.values())
+    for (const [windowId, state] of savedData)
     {
         if (!state.dedicatedDesktop)
             continue;
@@ -593,7 +765,8 @@ function sameClassDesktop(window)
         if (state.resourceClass !== windowClass)
             continue;
 
-        if (state.dedicatedDesktop.id === currentDesktop.id)
+        if (state.dedicatedDesktop.id === currentDesktop.id &&
+            isOnActivities(windowId, activities))
             return true;
     }
 
@@ -620,10 +793,11 @@ function moveTransientToParentDesktop(window)
 // Window evaluation
 //
 
-function hasIncomingWindow(desktop)
+function hasIncomingWindow(desktop, activities)
 {
-    for (const state of savedData.values())
-        if (state.moveDestinationId === desktop.id)
+    for (const [windowId, state] of savedData)
+        if (state.moveDestinationId === desktop.id &&
+            isOnActivities(windowId, activities))
             return true;
     return false;
 }
@@ -634,10 +808,13 @@ function isOnDesktop(window, desktopId)
 }
 
 // Minimized windows count: a desktop holding one is not vacant.
+// With except, only the activities that window is on are considered.
 function isDesktopVacant(id, except)
 {
     return !workspace.windowList().some(w =>
-        (!except || w.internalId !== except.internalId) &&
+        (!except ||
+            (w.internalId !== except.internalId &&
+             shareActivity(getActivities(w), getActivities(except)))) &&
         !w.desktopWindow &&
         !w.dock &&
         isOnDesktop(w, id));
@@ -660,25 +837,66 @@ function removeVacatedDesktop(id)
         workspace.removeDesktop(desktop);
 }
 
-//
-// Returns the desktop a maximized window was just dropped on if that
-// desktop can become the window's dedicated desktop, otherwise null.
-//
-function adoptableDropDesktop(window, state)
+// The first desktop is never reused, so that it stays available for regular
+// windows.
+function isFirstDesktop(desktop)
 {
-    if (state.dropDesktopId === null || window.desktops.length !== 1)
+    return workspace.desktops[0].id === desktop.id;
+}
+
+//
+// Returns the window's current desktop if it can become the window's
+// dedicated desktop instead of creating a new one, otherwise null. That is
+// the case for an empty desktop a maximized window was just dropped on and,
+// with reuseOtherActivityDesktops, for a desktop that only other activities
+// use.
+//
+function adoptableDesktop(window, state)
+{
+    if (window.desktops.length !== 1)
         return null;
 
     const desktop = window.desktops[0];
+    const reusable = !window.fullScreen &&
+                     !isFirstDesktop(desktop) &&
+                     isUsedByOtherActivity(desktop, window.internalId, getActivities(window));
 
-    if (desktop.id !== state.dropDesktopId ||
-        isManagedDesktop(desktop) ||
-        hasIncomingWindow(desktop))
-    {
+    if (!reusable && desktop.id !== state.dropDesktopId)
         return null;
-    }
 
-    return isDesktopVacant(desktop.id, window) ? desktop : null;
+    return isDesktopFree(desktop, window) ? desktop : null;
+}
+
+// Whether the window would have the desktop to itself in its activities.
+function isDesktopFree(desktop, window)
+{
+    const activities = getActivities(window);
+
+    return !isManagedDesktop(desktop, activities) &&
+           !hasIncomingWindow(desktop, activities) &&
+           isDesktopVacant(desktop.id, window);
+}
+
+//
+// Returns a desktop that exists for another activity anyway and is free in the
+// window's activities, so that it can become the window's dedicated desktop
+// instead of creating a new one, otherwise null. Desktops no activity uses are
+// left alone, and so is the first desktop. The search starts next to the
+// current desktop.
+//
+function findSharedDesktop(window)
+{
+    if (!reuseOtherActivityDesktops || window.fullScreen)
+        return null;
+
+    const activities = getActivities(window);
+    const next = workspace.currentDesktop.x11DesktopNumber;
+    const desktops = Array.from(workspace.desktops);
+
+    return desktops.slice(next).concat(desktops.slice(0, next).reverse()).find(desktop =>
+        !isFirstDesktop(desktop) &&
+        isDesktopFree(desktop, window) &&
+        isUsedByOtherActivity(desktop, window.internalId, activities)) || null;
 }
 
 function watchDrag(window, state)
@@ -710,7 +928,11 @@ function watchDrag(window, state)
             {
                 const ownedSource = state.dedicatedDesktop && state.dedicatedDesktop.id === drag.from;
                 if (ownedSource)
+                {
+                    const source = state.dedicatedDesktop;
                     state.dedicatedDesktop = null;
+                    renameReleasedDesktop(source);
+                }
                 if (ownedSource || closeEmptyAfterDrag)
                     removeVacatedDesktop(drag.from);
             }
@@ -806,6 +1028,28 @@ function minimizedStateChanged(window)
     evaluateWindow(window);
 }
 
+// A window that joins an activity where its desktop is already dedicated to
+// another window needs a desktop of its own.
+function activitiesChanged(window)
+{
+    const state = getState(window);
+    const desktop = state.dedicatedDesktop;
+
+    if (!desktop)
+        return;
+
+    state.dedicatedDesktop = null;
+
+    if (!isManagedDesktop(desktop, getActivities(window)))
+    {
+        state.dedicatedDesktop = desktop;
+        return;
+    }
+
+    renameReleasedDesktop(desktop);
+    evaluateWindow(window);
+}
+
 function windowCaptionChanged(window)
 {
     updateDedicatedDesktopName(window);
@@ -897,6 +1141,18 @@ function installWindowHandlers(window)
     }
 
     //
+    // Activities
+    //
+    if (reuseOtherActivityDesktops && window.activitiesChanged)
+    {
+        window.activitiesChanged.connect(function() {
+
+            activitiesChanged(window);
+
+        });
+    }
+
+    //
     // Window closed
     //
     window.closed.connect(function() {
@@ -918,7 +1174,7 @@ function updatePanelVisibility()
         return;
 
     let panelVisibility =
-    isManagedDesktop(workspace.currentDesktop)
+    isManagedDesktop(workspace.currentDesktop, getCurrentActivities())
         ? "dodgewindows"
         : "none";
 
@@ -965,12 +1221,13 @@ function install()
                 continue;
 
             const wasCurrent = state.dedicatedDesktop.id === previousDesktopId;
+            regularNames.delete(state.dedicatedDesktop.id);
             state.dedicatedDesktop = null;
             state.maximizedMode = 0;
             ++state.moveGeneration;
             state.moveDestinationId = null;
 
-            const window = workspace.windowList().find(window => window.internalId === windowId);
+            const window = findWindow(windowId);
 
             if (window)
             {
@@ -978,11 +1235,11 @@ function install()
                 state.transitioning = true;
                 try
                 {
-                    const desktop = workspace.desktops[getUnmanagedDesktopNumber()];
+                    const desktop = workspace.desktops[getUnmanagedDesktopNumber(getActivities(window))];
                     window.onAllDesktops = false;
                     window.desktops = [desktop];
                     if (wasCurrent)
-                        workspace.currentDesktop = desktop;
+                        followWindow(window, desktop);
                     window.fullScreen = false;
                     window.setMaximize(false, false);
                 }
@@ -1044,17 +1301,17 @@ function install()
         // Move unrelated windows from the
         // dedicated desktop to an unmanaged desktop.
         //
-        if (isManagedDesktop(workspace.currentDesktop) &&
+        if (isManagedDesktop(workspace.currentDesktop, getActivities(window)) &&
             !sameClassDesktop(window) &&
             exclusiveDesktops)
         {
             logWindow(window,
                 "Moving unrelated window to unmanaged desktop.");
 
-            const newDesktop = workspace.desktops[getUnmanagedDesktopNumber()];
+            const newDesktop = workspace.desktops[getUnmanagedDesktopNumber(getActivities(window))];
             window.desktops = [newDesktop];
 
-            workspace.currentDesktop = newDesktop;
+            followWindow(window, newDesktop);
         }
 
         // installWindowHandlers can reject windows that should not be
@@ -1096,6 +1353,10 @@ function install()
             updatePanelVisibility();
 
     });
+
+    // Which desktops are dedicated depends on the activity.
+    if (reuseOtherActivityDesktops && enablePanelVisibility && workspace.currentActivityChanged)
+        workspace.currentActivityChanged.connect(updatePanelVisibility);
 
     log("Workspace handlers installed.");
 }
