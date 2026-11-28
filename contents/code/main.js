@@ -1052,6 +1052,9 @@ function install()
 
         installWindowHandlers(window);
 
+        // The desktop the window is opened from, before it may be moved off it.
+        const openedFromId = workspace.currentDesktop.id;
+
         //
         // Move unrelated windows from the
         // dedicated desktop to an unmanaged desktop.
@@ -1095,6 +1098,11 @@ function install()
         // fullScreenChanged either, so simply evaluate.
         //
         evaluateWindow(window);
+
+        // A window that opens maximized or fullscreen came from the desktop
+        // it was opened from, not from the one it was moved to above.
+        if (state.dedicatedDesktop && state.originDesktopId !== null)
+            state.originDesktopId = openedFromId;
 
     });
 

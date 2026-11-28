@@ -98,10 +98,10 @@ function setup(animationTime = 700, asyncFullscreen = false, config = {})
         }
     });
     vm.runInContext(source, context);
-    function addWindow(id, skipTaskbar = false, resourceClass = id)
+    function addWindow(id, skipTaskbar = false, resourceClass = id, maximized = false)
     {
         let desktops = [workspace.currentDesktop], closed = false;
-        let maximizedMode = 0, fullScreen = false;
+        let maximizedMode = maximized ? 3 : 0, fullScreen = false;
         const window = {
             internalId: id, caption: id, resourceClass, normalWindow: true,
             maximizable: true, fullScreenable: true, width: 800, height: 600,
@@ -177,6 +177,32 @@ for (const mode of ["fullscreen", "maximized"])
         viewer.close();
         assert.equal(ws.currentDesktop, appDesktop);
         assert.equal(ws.desktops.length, 2);
+    });
+}
+
+for (const opens of ["maximized", "regular"])
+{
+    test(`closing a window of another app that was opened from a dedicated desktop: opens ${opens}`, () => {
+        const h = setup(), ws = h.workspace, home = ws.currentDesktop;
+        h.addWindow("regular");
+        const app = h.addWindow("app");
+        app.setMaximize(true, true);
+        h.flush();
+        const appDesktop = ws.currentDesktop;
+        const other = h.addWindow("other", false, "other", opens === "maximized");
+        if (opens === "regular")
+        {
+            // Another app is moved to a regular desktop, where it lives until
+            // it is maximized by hand.
+            assert.equal(ws.currentDesktop, home);
+            assert.deepEqual(other.desktops, [home]);
+            other.setMaximize(true, true);
+        }
+        h.flush();
+        assert.equal(ws.desktops.length, 3);
+        other.close();
+        assert.equal(ws.currentDesktop, opens === "maximized" ? appDesktop : home);
+        assert.deepEqual(ws.desktops, [home, appDesktop]);
     });
 }
 
