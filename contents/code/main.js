@@ -899,6 +899,44 @@ function findSharedDesktop(window)
         isUsedByOtherActivity(desktop, window.internalId, activities)) || null;
 }
 
+//
+// When the script starts, a maximized or fullscreen window that has a desktop
+// other than the first to itself is taken to be on its dedicated desktop.
+// This restores the dedicated desktops after the script was reloaded, which
+// happens whenever its settings change. Returns whether the desktop was taken.
+//
+function adoptExistingDesktop(window)
+{
+    const state = findState(window);
+
+    if (!state || !state.tracked || state.dedicatedDesktop ||
+        window.minimized || window.desktops.length !== 1 ||
+        (enableIfOnlyOne && workspace.screens.length > 1))
+    {
+        return false;
+    }
+
+    const maximized = handleMaximized && isWindowMaximized(window);
+
+    if (!maximized && !(handleFullscreen && window.fullScreen))
+        return false;
+
+    const desktop = window.desktops[0];
+
+    if (isFirstDesktop(desktop) || !isDesktopFree(desktop, window))
+        return false;
+
+    logWindow(window, "Keeping its desktop as dedicated desktop.");
+
+    if (maximized)
+        state.maximizedMode = MAXIMIZED;
+
+    dedicateDesktop(window, state, desktop, "");
+    updateDedicatedDesktopName(window);
+
+    return true;
+}
+
 function watchDrag(window, state)
 {
     window.interactiveMoveResizeStarted.connect(function() {
@@ -1269,6 +1307,9 @@ function install()
 
         installWindowHandlers(window);
     }
+
+    if (workspace.windowList().filter(adoptExistingDesktop).length > 0 && enablePanelVisibility)
+        updatePanelVisibility();
 
     //
     // Activated windows
