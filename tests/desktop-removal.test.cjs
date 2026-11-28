@@ -632,6 +632,49 @@ test("the panel follows the dedicated desktops of the current activity", () => {
     assert.equal(mode(), "none");
 });
 
+test("a desktop that two activities share is named after the window of the current one", () => {
+    const { h, ws, own, a } = setupActivities();
+    ws.setActivity("B");
+    assert.equal(own.name, "a", "A desktop of one activity keeps its name in the others");
+    const b = h.addWindow("b");
+    b.setMaximize(true, true);
+    h.flush();
+    assert.equal(own.name, "b");
+    a.caption = "a2";
+    a.captionChanged.emit();
+    assert.equal(own.name, "b", "A window of another activity does not rename it");
+    ws.setActivity("A");
+    assert.equal(own.name, "a2");
+    b.caption = "b2";
+    b.captionChanged.emit();
+    assert.equal(own.name, "a2");
+    ws.setActivity("B");
+    assert.equal(own.name, "b2");
+});
+
+test("a shared desktop is named after the window that is left", () => {
+    const { h, ws, home, own, a } = setupActivities();
+    ws.setActivity("B");
+    const b = h.addWindow("b");
+    b.setMaximize(true, true);
+    h.flush();
+    assert.equal(own.name, "b");
+    b.setMaximize(false, false);
+    h.flush();
+    assert.deepEqual(ws.desktops, [home, own]);
+    assert.equal(own.name, "a");
+});
+
+test("a kept desktop gets the default name in the user's language", () => {
+    const { h, ws, home, own, a } = setupActivities();
+    home.name = "Arbeitsfläche 1";
+    ws.setActivity("B");
+    h.addWindow("b");
+    a.close();
+    assert.deepEqual(ws.desktops, [home, own]);
+    assert.equal(own.name, "Arbeitsfläche 2");
+});
+
 test("the panel follows a dedicated window that changes its activity", () => {
     const { h, a } = setupActivities({ enablePanelVisibility: true });
     const mode = () => h.panelCalls.at(-1).at(-1).match(/hiding = "(\w+)"/)[1];

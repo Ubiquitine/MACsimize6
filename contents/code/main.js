@@ -738,7 +738,52 @@ function updateDedicatedDesktopName(window)
     if (!state.dedicatedDesktop)
         return;
 
-    state.dedicatedDesktop.name = window.caption.toString();
+    const owner = findDesktopOwner(state.dedicatedDesktop) || window;
+
+    state.dedicatedDesktop.name = owner.caption.toString();
+}
+
+// The window a dedicated desktop is named after. If activities share the
+// desktop, that is the window of the current one.
+function findDesktopOwner(desktop)
+{
+    let owner = null;
+
+    for (const window of workspace.windowList())
+    {
+        const state = findState(window);
+
+        if (!state || !state.dedicatedDesktop || state.dedicatedDesktop.id !== desktop.id)
+            continue;
+
+        if (isOnCurrentActivity(window))
+            return window;
+
+        owner = owner || window;
+    }
+
+    return owner;
+}
+
+// KWin's default name for the desktop. It is derived from another regular
+// desktop that still has its default name, so that it is in the user's
+// language.
+function defaultDesktopName(desktop)
+{
+    for (const other of workspace.desktops)
+    {
+        const match = /^(.*\D)\d+$/.exec(other.name);
+
+        if (match &&
+            other.id !== desktop.id &&
+            !isManagedDesktop(other) &&
+            other.name === match[1] + other.x11DesktopNumber)
+        {
+            return match[1] + desktop.x11DesktopNumber;
+        }
+    }
+
+    return "Desktop " + desktop.x11DesktopNumber;
 }
 
 // Renames a desktop that stays after its window gave it up: after the window
@@ -746,15 +791,12 @@ function updateDedicatedDesktopName(window)
 // from before it was dedicated.
 function renameReleasedDesktop(desktop)
 {
-    for (const [windowId, state] of savedData)
-    {
-        const window = findWindow(windowId);
+    const owner = findDesktopOwner(desktop);
 
-        if (window && state.dedicatedDesktop && state.dedicatedDesktop.id === desktop.id)
-        {
-            desktop.name = window.caption.toString();
-            return;
-        }
+    if (owner)
+    {
+        desktop.name = owner.caption.toString();
+        return;
     }
 
     const name = regularNames.get(desktop.id);
@@ -762,7 +804,7 @@ function renameReleasedDesktop(desktop)
     if (name === undefined)
         return;
 
-    desktop.name = name || "Desktop " + desktop.x11DesktopNumber;
+    desktop.name = name || defaultDesktopName(desktop);
 
     // A desktop the script created stays marked until it is removed.
     if (name)
@@ -1464,9 +1506,23 @@ function install()
 
     });
 
-    // Which desktops are dedicated depends on the activity.
-    if (reuseOtherActivityDesktops && enablePanelVisibility && workspace.currentActivityChanged)
-        workspace.currentActivityChanged.connect(updatePanelVisibility);
+    // Which desktops are dedicated, and to which window, depends on the
+    // activity.
+    if (reuseOtherActivityDesktops && workspace.currentActivityChanged)
+    {
+        workspace.currentActivityChanged.connect(function() {
+
+            for (const window of workspace.windowList())
+            {
+                if (isManaged(window))
+                    updateDedicatedDesktopName(window);
+            }
+
+            if (enablePanelVisibility)
+                updatePanelVisibility();
+
+        });
+    }
 
     log("Workspace handlers installed.");
 }
