@@ -98,12 +98,12 @@ function setup(animationTime = 700, asyncFullscreen = false, config = {})
         }
     });
     vm.runInContext(source, context);
-    function addWindow(id, skipTaskbar = false)
+    function addWindow(id, skipTaskbar = false, resourceClass = id)
     {
         let desktops = [workspace.currentDesktop], closed = false;
         let maximizedMode = 0, fullScreen = false;
         const window = {
-            internalId: id, caption: id, resourceClass: id, normalWindow: true,
+            internalId: id, caption: id, resourceClass, normalWindow: true,
             maximizable: true, fullScreenable: true, width: 800, height: 600,
             minimized: false, skipTaskbar,
             get maximizeMode() { return maximizedMode; },
@@ -156,6 +156,45 @@ function setup(animationTime = 700, asyncFullscreen = false, config = {})
         flush() { while (timers.length) timers.shift()(); }
     };
 }
+
+for (const mode of ["fullscreen", "maximized"])
+{
+    test(`closing a ${mode} window returns to the desktop it came from`, () => {
+        const h = setup(), ws = h.workspace, home = ws.currentDesktop;
+        h.addWindow("regular");
+        const app = h.addWindow("app");
+        app.setMaximize(true, true);
+        h.flush();
+        const appDesktop = ws.currentDesktop;
+        const viewer = h.addWindow("viewer", false, "app");
+        assert.deepEqual(viewer.desktops, [appDesktop], "The same app may open on the dedicated desktop");
+        if (mode === "fullscreen") viewer.fullScreen = true;
+        else viewer.setMaximize(true, true);
+        h.flush();
+        assert.equal(ws.desktops.length, 3);
+        ws.currentDesktop = home;
+        ws.currentDesktop = viewer.desktops[0];
+        viewer.close();
+        assert.equal(ws.currentDesktop, appDesktop);
+        assert.equal(ws.desktops.length, 2);
+    });
+}
+
+test("closing a window whose origin is gone goes to a regular desktop", () => {
+    const h = setup(), ws = h.workspace, home = ws.currentDesktop;
+    h.addWindow("regular");
+    const app = h.addWindow("app");
+    app.setMaximize(true, true);
+    h.flush();
+    const viewer = h.addWindow("viewer", false, "app");
+    viewer.fullScreen = true;
+    h.flush();
+    const viewerDesktop = viewer.desktops[0];
+    app.close();
+    ws.currentDesktop = viewerDesktop;
+    viewer.close();
+    assert.equal(ws.currentDesktop, home);
+});
 
 function startDrag(w)
 {
@@ -797,6 +836,8 @@ for (const delay of [0, 700])
         first.setMaximize(true, true);
         h.flush();
         const other = h.workspace.currentDesktop;
+        // Maximized from the regular desktop, which is gone when it closes.
+        h.workspace.currentDesktop = regular;
         second.setMaximize(true, true);
         h.flush();
         h.workspace.removeDesktop(regular);

@@ -110,6 +110,9 @@ function getState(window)
 
             dedicatedDesktop: null,
 
+            // The desktop shown when the window got its dedicated desktop.
+            originDesktopId: null,
+
             moveGeneration: 0,
             moveDestinationId: null,
             drag: null,
@@ -476,6 +479,7 @@ function moveToNewDesktop(window)
 
             state.resourceClass = getWindowClass(window);
             state.dedicatedDesktop = dropDesktop;
+            state.originDesktopId = null;
             updateDedicatedDesktopName(window);
 
             if (enablePanelVisibility)
@@ -495,6 +499,7 @@ function moveToNewDesktop(window)
         }
 
         state.dedicatedDesktop = desktop;
+        state.originDesktopId = workspace.currentDesktop.id;
 
         moveToDesktop(window, desktop);
     }
@@ -550,8 +555,9 @@ function cleanupClosedWindow(window)
     const wasCurrent = desktop && workspace.currentDesktop === desktop;
 
     // The window is already being destroyed, so do not assign any of its
-    // properties. Only return the workspace to a valid desktop and remove
-    // the dedicated desktop that belonged to this window.
+    // properties. Only return the workspace to the desktop the window came
+    // from, or another valid one, and remove the dedicated desktop that
+    // belonged to this window.
     state.dedicatedDesktop = null;
     state.needsEvaluation = false;
 
@@ -560,7 +566,11 @@ function cleanupClosedWindow(window)
         removeManagedDesktop(desktop);
 
         if (wasCurrent)
-            workspace.currentDesktop = workspace.desktops[getUnmanagedDesktopNumber()];
+        {
+            const origin = workspace.desktops.find(d => d.id === state.originDesktopId);
+
+            workspace.currentDesktop = origin || workspace.desktops[getUnmanagedDesktopNumber()];
+        }
     }
 
     purgeState(window);
