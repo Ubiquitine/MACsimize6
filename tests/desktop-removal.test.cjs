@@ -678,13 +678,14 @@ test("closing the window on the only desktop gives it back its name", () => {
     assert.equal(own.name, "Desktop 1");
 });
 
-// The script starts with "app" on a second desktop, as after a reload.
+// The script starts with "app" on a second desktop that is named after it, as
+// after a reload.
 function setupStarted(prepare, config = {})
 {
     const s = {};
     s.h = setup(700, false, { ...config, before(ws, addWindow) {
         s.home = ws.currentDesktop;
-        ws.createDesktop(1, "Stale");
+        ws.createDesktop(1, "app");
         s.d2 = ws.desktops[1];
         ws.currentDesktop = s.d2;
         s.w = addWindow("app");
@@ -696,7 +697,6 @@ function setupStarted(prepare, config = {})
 
 test("a maximized window alone on a desktop keeps it as dedicated desktop when the script starts", () => {
     const { h, ws, home, d2, w } = setupStarted(s => s.w.setMaximize(true, true));
-    assert.equal(d2.name, "app");
     const intruder = h.addWindow("intruder");
     h.flush();
     assert.deepEqual(intruder.desktops, [home], "The desktop is exclusive");
@@ -711,28 +711,34 @@ test("a maximized window alone on a desktop keeps it as dedicated desktop when t
 });
 
 test("a fullscreen window alone on a desktop keeps it when the script starts", () => {
-    const { h, ws, home, d2, w } = setupStarted(s => { s.w.fullScreen = true; });
-    assert.equal(d2.name, "app");
+    const { h, ws, home, w } = setupStarted(s => { s.w.fullScreen = true; });
     w.fullScreen = false;
     h.flush();
     assert.deepEqual(ws.desktops, [home]);
 });
 
-for (const reason of ["first desktop", "not alone", "not maximized", "minimized", "several monitors"])
+for (const reason of ["first desktop", "own name", "not alone", "not maximized", "minimized", "several monitors"])
 {
     test(`a desktop is not taken when the script starts: ${reason}`, () => {
         const { h, ws, home, d2, w } = setupStarted((s, ws, addWindow) => {
-            if (reason === "first desktop") s.w.desktops = [s.home];
+            if (reason === "first desktop")
+            {
+                s.w.desktops = [s.home];
+                s.home.name = "app";
+            }
+            // A desktop the user set up, with a single maximized window on it.
+            if (reason === "own name") s.d2.name = "Mail";
             if (reason === "not alone") addWindow("other");
             if (reason !== "not maximized") s.w.setMaximize(true, true);
             if (reason === "minimized") s.w.minimized = true;
             if (reason === "several monitors") ws.screens.push({});
         }, { enableIfOnlyOne: reason === "several monitors" });
-        assert.deepEqual([home.name, d2.name], ["User desktop", "Stale"]);
+        assert.equal(d2.name, reason === "own name" ? "Mail" : "app");
         ws.currentDesktop = w.desktops[0];
         const later = h.addWindow("later");
         h.flush();
         assert.deepEqual(later.desktops, w.desktops, "The desktop is a regular one");
+        assert.deepEqual(ws.desktops, [home, d2]);
     });
 }
 
@@ -744,13 +750,16 @@ for (const perActivity of [true, false])
             s.other = addWindow("other");
             s.other.activities = ["B"];
             s.other.setMaximize(true, true);
+            // A shared desktop carries the title of one of its windows.
+            s.d2.name = "other";
         }, { activity: "A", reuseOtherActivityDesktops: perActivity });
-        assert.equal(d2.name !== "Stale", perActivity);
-        if (!perActivity) return;
         w.setMaximize(false, false);
         h.flush();
-        assert.deepEqual(ws.desktops, [home, d2], "The other activity keeps it");
+        assert.deepEqual(ws.desktops, [home, d2]);
         assert.equal(d2.name, "other");
+        assert.deepEqual(w.desktops, [perActivity ? home : d2], perActivity
+            ? "Both windows had it as their dedicated desktop, and the other activity keeps it"
+            : "It is a regular desktop that holds two windows");
     });
 }
 

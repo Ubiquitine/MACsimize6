@@ -950,18 +950,26 @@ function findSharedDesktop(window)
         isUsedByOtherActivity(desktop, window.internalId, activities)) || null;
 }
 
+// Dedicated desktops are named after their window. A desktop with any other
+// name is one the user set up.
+function isNamedAfterWindow(desktop)
+{
+    return workspace.windowList().some(window =>
+        isOnDesktop(window, desktop.id) && String(window.caption) === desktop.name);
+}
+
 //
 // When the script starts, a maximized or fullscreen window that has a desktop
-// other than the first to itself is taken to be on its dedicated desktop.
-// This restores the dedicated desktops after the script was reloaded, which
-// happens whenever its settings change. Returns whether the desktop was taken.
+// to itself is taken to be on its dedicated desktop if that desktop is named
+// after a window on it and is not the first one. This restores the dedicated
+// desktops after the script was reloaded, which happens whenever its settings
+// change. Returns whether the desktop was taken.
 //
 function adoptExistingDesktop(window)
 {
     const state = findState(window);
 
-    if (!state || !state.tracked || state.dedicatedDesktop ||
-        window.minimized || window.desktops.length !== 1 ||
+    if (!state || window.minimized || window.desktops.length !== 1 ||
         (enableIfOnlyOne && workspace.screens.length > 1))
     {
         return false;
@@ -974,7 +982,7 @@ function adoptExistingDesktop(window)
 
     const desktop = window.desktops[0];
 
-    if (isFirstDesktop(desktop) || !isDesktopFree(desktop, window))
+    if (isFirstDesktop(desktop) || !isNamedAfterWindow(desktop) || !isDesktopFree(desktop, window))
         return false;
 
     logWindow(window, "Keeping its desktop as dedicated desktop.");
@@ -1364,7 +1372,12 @@ function install()
         installWindowHandlers(window);
     }
 
-    if (workspace.windowList().filter(adoptExistingDesktop).length > 0 && enablePanelVisibility)
+    let adopted = false;
+
+    for (const window of workspace.windowList())
+        adopted = adoptExistingDesktop(window) || adopted;
+
+    if (adopted && enablePanelVisibility)
         updatePanelVisibility();
 
     //
