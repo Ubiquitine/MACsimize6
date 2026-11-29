@@ -219,6 +219,58 @@ for (const opens of ["maximized", "regular"])
     });
 }
 
+test("the origin is the window that was there, wherever it is by now", () => {
+    const h = setup(700, false, { returnToOriginOnClose: true }), ws = h.workspace, home = ws.currentDesktop;
+    h.addWindow("regular");
+    const app = h.addWindow("app");
+    app.setMaximize(true, true);
+    h.flush();
+    const viewer = h.addWindow("viewer", false, "app");
+    viewer.fullScreen = true;
+    h.flush();
+    // The window it came from is dragged to another desktop.
+    ws.createDesktop(ws.desktops.length, "Empty");
+    const empty = ws.desktops.at(-1);
+    startDrag(app);
+    ws.currentDesktop = empty;
+    app.desktops = [empty];
+    finishDrag(app, false);
+    h.flush();
+    assert.deepEqual(app.desktops, [empty]);
+    ws.currentDesktop = viewer.desktops[0];
+    viewer.close();
+    assert.equal(ws.currentDesktop, empty);
+});
+
+test("closing a window whose origin became a dedicated desktop that is being removed goes to a regular desktop", () => {
+    const h = setup(700, false, { returnToOriginOnClose: true }), ws = h.workspace, home = ws.currentDesktop;
+    h.addWindow("regular");
+    ws.createDesktop(1, "Second");
+    const second = ws.desktops[1];
+    ws.currentDesktop = second;
+    const w = h.addWindow("w");
+    w.setMaximize(true, true);
+    h.flush();
+    const own = w.desktops[0];
+    // Another window takes the desktop it came from and gives it up again.
+    ws.currentDesktop = home;
+    const z = h.addWindow("z");
+    z.setMaximize(true, true);
+    h.flush();
+    startDrag(z);
+    ws.currentDesktop = second;
+    z.desktops = [second];
+    finishDrag(z, false);
+    h.flush();
+    assert.deepEqual(z.desktops, [second]);
+    z.setMaximize(false, false);
+    ws.currentDesktop = own;
+    w.close();
+    assert.equal(ws.currentDesktop, home);
+    h.flush();
+    assert.equal(ws.currentDesktop, home);
+});
+
 test("closing a window whose origin is being removed goes to a regular desktop", () => {
     const h = setup(700, false, { returnToOriginOnClose: true }), ws = h.workspace, home = ws.currentDesktop;
     h.addWindow("regular");

@@ -111,8 +111,10 @@ function getState(window)
 
             dedicatedDesktop: null,
 
-            // The desktop shown when the window got its dedicated desktop.
+            // The desktop shown when the window got its dedicated desktop,
+            // and the window that desktop was dedicated to.
             originDesktopId: null,
+            originWindowId: null,
 
             moveGeneration: 0,
             moveDestinationId: null,
@@ -480,7 +482,7 @@ function moveToNewDesktop(window)
 
             state.resourceClass = getWindowClass(window);
             state.dedicatedDesktop = dropDesktop;
-            state.originDesktopId = null;
+            setOrigin(state, null);
             updateDedicatedDesktopName(window);
 
             if (enablePanelVisibility)
@@ -500,7 +502,7 @@ function moveToNewDesktop(window)
         }
 
         state.dedicatedDesktop = desktop;
-        state.originDesktopId = workspace.currentDesktop.id;
+        setOrigin(state, originAt(workspace.currentDesktop));
 
         moveToDesktop(window, desktop);
     }
@@ -568,17 +570,50 @@ function cleanupClosedWindow(window)
 
         if (wasCurrent)
         {
-            // An origin that is about to be removed is no place to return to.
-            const origin = returnToOriginOnClose
-                ? workspace.desktops.find(d =>
-                    d.id === state.originDesktopId && !pendingDesktopRemovals.has(d.id))
-                : null;
+            const origin = returnToOriginOnClose ? findOrigin(state) : null;
 
             workspace.currentDesktop = origin || workspace.desktops[getUnmanagedDesktopNumber()];
         }
     }
 
     purgeState(window);
+}
+
+// Where a window that gets a dedicated desktop comes from: the desktop, and
+// the window that desktop is dedicated to, because that window may be on
+// another desktop by the time this one is closed.
+function originAt(desktop)
+{
+    let windowId = null;
+
+    for (const [id, state] of savedData)
+    {
+        if (state.dedicatedDesktop && state.dedicatedDesktop.id === desktop.id)
+            windowId = id;
+    }
+
+    return { desktopId: desktop.id, windowId };
+}
+
+function setOrigin(state, origin)
+{
+    state.originDesktopId = origin ? origin.desktopId : null;
+    state.originWindowId = origin ? origin.windowId : null;
+}
+
+// The desktop to return to when the window is closed, or null if it is gone
+// or about to be removed.
+function findOrigin(state)
+{
+    if (state.originWindowId !== null)
+    {
+        const owner = savedData.get(state.originWindowId);
+
+        return owner ? owner.dedicatedDesktop : null;
+    }
+
+    return workspace.desktops.find(d =>
+        d.id === state.originDesktopId && !pendingDesktopRemovals.has(d.id)) || null;
 }
 
 function updateDedicatedDesktopName(window)
@@ -1056,7 +1091,7 @@ function install()
         installWindowHandlers(window);
 
         // The desktop the window is opened from, before it may be moved off it.
-        const openedFromId = workspace.currentDesktop.id;
+        const openedFrom = originAt(workspace.currentDesktop);
 
         //
         // Move unrelated windows from the
@@ -1105,7 +1140,7 @@ function install()
         // A window that opens maximized or fullscreen came from the desktop
         // it was opened from, not from the one it was moved to above.
         if (state.dedicatedDesktop && state.originDesktopId !== null)
-            state.originDesktopId = openedFromId;
+            setOrigin(state, openedFrom);
 
     });
 
