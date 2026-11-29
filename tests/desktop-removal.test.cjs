@@ -313,15 +313,16 @@ test("both activities can fill the desktops the other one created", () => {
     ws.currentDesktop = d1;
     c.setMaximize(true, true);
     h.flush();
-    const d3 = c.desktops[0];
+    const d3 = ws.desktops[2];
     assert.equal(ws.desktops.length, 3);
+    assert.deepEqual([c.desktops, b.desktops], [[d2], [d3]], "The new window is next to the current desktop");
     ws.setActivity("A");
     ws.currentDesktop = d1;
     const a2 = h.addWindow("a2");
     a2.setMaximize(true, true);
     h.flush();
-    assert.equal(ws.desktops.length, 3);
-    assert.deepEqual([a.desktops, a2.desktops], [[d2], [d3]]);
+    assert.deepEqual(ws.desktops, [d1, d2, d3]);
+    assert.deepEqual([a2.desktops, a.desktops], [[d2], [d3]]);
 });
 
 test("the nearest following desktop is shared first", () => {
@@ -332,7 +333,8 @@ test("the nearest following desktop is shared first", () => {
     a2.setMaximize(true, true);
     h.flush();
     const nearest = a2.desktops[0];
-    assert.deepEqual(ws.desktops, [d1, nearest, d2]);
+    assert.equal(ws.desktops.length, 3);
+    assert.equal(ws.desktops[1], nearest);
     ws.setActivity("B");
     ws.currentDesktop = d1;
     const b = h.addWindow("b");
@@ -399,6 +401,195 @@ test("a fullscreen window uses a desktop of another activity, too", () => {
     h.flush();
     assert.deepEqual(ws.desktops, [d1, d2]);
     assert.deepEqual(b.desktops, [d1]);
+});
+
+// Two activities, each with a regular window on the first desktop. Windows
+// are maximized from there.
+function setupRows(config = {})
+{
+    const h = setup(700, false, { reuseOtherActivityDesktops: true, activity: "A", ...config });
+    const ws = h.workspace, home = ws.currentDesktop;
+    h.addWindow("regularA");
+    ws.setActivity("B");
+    h.addWindow("regularB");
+    ws.setActivity("A");
+    return {
+        h, ws, home,
+        pos: w => ws.desktops.indexOf(w.desktops[0]) + 1,
+        maximize(id)
+        {
+            ws.currentDesktop = home;
+            const w = h.addWindow(id);
+            w.setMaximize(true, true);
+            h.flush();
+            return w;
+        }
+    };
+}
+
+test("a new dedicated desktop does not leave a gap in another activity", () => {
+    const { h, ws, home, pos, maximize } = setupRows();
+    const a1 = maximize("a1"), a2 = maximize("a2");
+    ws.setActivity("B");
+    const b1 = maximize("b1"), b2 = maximize("b2");
+    assert.equal(ws.desktops.length, 3, "Both activities use the same two desktops");
+    assert.deepEqual([pos(b2), pos(b1)], [2, 3]);
+    const before = [b1.desktops[0], b2.desktops[0]];
+    ws.setActivity("A");
+    const a3 = maximize("a3");
+    assert.deepEqual([pos(a3), pos(a2), pos(a1)], [2, 3, 4], "The new window is next to the current desktop");
+    assert.deepEqual(ws.desktops.map(d => d.name).slice(1), ["a3", "a2", "a1"]);
+    assert.deepEqual([b1.desktops[0], b2.desktops[0]], before, "The windows of the other activity stay where they are");
+    assert.deepEqual([pos(b2), pos(b1)], [2, 3], "and keep their positions");
+    assert.equal(ws.desktops.length, 4);
+    ws.setActivity("B");
+    assert.deepEqual(ws.desktops.map(d => d.name).slice(1, 3), ["b2", "b1"]);
+});
+
+for (const action of ["restore", "close"])
+{
+    test(`giving up a desktop that another activity keeps closes the gap: ${action}`, () => {
+        const { h, ws, home, pos, maximize } = setupRows();
+        const a1 = maximize("a1"), a2 = maximize("a2");
+        ws.setActivity("B");
+        const b1 = maximize("b1"), b2 = maximize("b2");
+        const before = [b1.desktops[0], b2.desktops[0]];
+        ws.setActivity("A");
+        const a3 = maximize("a3");
+        assert.equal(ws.desktops.length, 4);
+        if (action === "restore") a3.setMaximize(false, false);
+        else a3.close();
+        h.flush();
+        assert.equal(ws.currentDesktop, home);
+        assert.deepEqual([pos(a2), pos(a1)], [2, 3], "The windows that followed move back");
+        assert.equal(ws.desktops.length, 3, "The last desktop is not needed anymore");
+        assert.deepEqual([b1.desktops[0], b2.desktops[0]], before);
+        assert.deepEqual(ws.desktops.map(d => d.name).slice(1), ["a2", "a1"]);
+    });
+}
+
+test("a desktop that was kept by another activity is not left with a gap behind it if its window has company", () => {
+    const { h, ws, home, pos, maximize } = setupRows();
+    const a1 = maximize("a1"), a2 = maximize("a2");
+    ws.setActivity("B");
+    maximize("b1");
+    ws.setActivity("A");
+    const a3 = maximize("a3");
+    const companion = h.addWindow("companion", false, "a3");
+    assert.deepEqual(companion.desktops, a3.desktops);
+    a3.setMaximize(false, false);
+    h.flush();
+    assert.deepEqual([pos(companion), pos(a2), pos(a1)], [2, 3, 4], "The desktop is not free, so nothing moves back");
+});
+
+test("the windows that follow keep their order if one of them cannot move on", () => {
+    const { h, ws, home, pos, maximize } = setupRows();
+    const a1 = maximize("a1");
+    h.addWindow("companion", false, "a1");
+    const a2 = maximize("a2"), a3 = maximize("a3");
+    assert.deepEqual([pos(a3), pos(a2), pos(a1)], [2, 3, 4]);
+});
+
+test("a regular desktop that windows moved on to gets its name back when they move back", () => {
+    const { h, ws, home, pos, maximize } = setupRows();
+    const a1 = maximize("a1");
+    ws.createDesktop(2, "Mine");
+    const mine = ws.desktops[2];
+    ws.setActivity("B");
+    ws.currentDesktop = mine;
+    h.addWindow("regularOnMine");
+    const b1 = maximize("b1");
+    ws.setActivity("A");
+    const a2 = maximize("a2");
+    assert.deepEqual(a1.desktops, [mine], "It is free in this activity and takes the window that follows");
+    assert.equal(ws.desktops.length, 3);
+    ws.currentDesktop = a2.desktops[0];
+    a2.setMaximize(false, false);
+    h.flush();
+    assert.equal(pos(a1), 2);
+    assert.deepEqual(ws.desktops.map(d => d.name).slice(1), ["a1", "Mine"]);
+});
+
+test("a new last desktop is removed once nobody uses it", () => {
+    const { h, ws, home, pos, maximize } = setupRows();
+    const a1 = maximize("a1"), a2 = maximize("a2");
+    const last = a1.desktops[0];
+    assert.equal(pos(a1), 3);
+    ws.setActivity("B");
+    ws.currentDesktop = last;
+    const b = h.addWindow("b");
+    assert.deepEqual(b.desktops, [last]);
+    a1.close();
+    h.flush();
+    assert.ok(ws.desktops.includes(last), "The regular window of the other activity keeps it");
+    b.close();
+    h.flush();
+    assert.equal(ws.desktops.length, 2);
+    assert.equal(pos(a2), 2);
+});
+
+test("a window that is still on its way is not moved on", () => {
+    const { h, ws, home, pos } = setupRows();
+    const a1 = h.addWindow("a1"), a2 = h.addWindow("a2");
+    a1.setMaximize(true, true);
+    ws.currentDesktop = home;
+    a2.setMaximize(true, true);
+    h.flush();
+    assert.equal(ws.desktops.length, 3);
+    assert.notEqual(pos(a1), pos(a2));
+    assert.ok(pos(a1) > 1 && pos(a2) > 1);
+});
+
+test("a free desktop of another activity is used before a new last desktop", () => {
+    const { h, ws, home, pos, maximize } = setupRows();
+    ws.setActivity("B");
+    const b1 = maximize("b1"), b2 = maximize("b2");
+    // In "A", two regular windows share the last desktop. Nothing is to the
+    // right of it, but the desktop before it is free in "A".
+    ws.setActivity("A");
+    ws.currentDesktop = ws.desktops[2];
+    const x = h.addWindow("x"), w = h.addWindow("w");
+    w.setMaximize(true, true);
+    h.flush();
+    assert.equal(ws.desktops.length, 3);
+    assert.equal(pos(w), 2);
+    assert.equal(pos(x), 3);
+});
+
+for (const reason of ["companion window", "window on all activities", "empty desktop of the user"])
+{
+    test(`a desktop is inserted if the windows that follow cannot move on: ${reason}`, () => {
+        const { h, ws, home, pos, maximize } = setupRows();
+        const a1 = maximize("a1");
+        const d2 = a1.desktops[0];
+        if (reason === "companion window")
+        {
+            ws.currentDesktop = d2;
+            h.addWindow("companion", false, "a1");
+        }
+        if (reason === "window on all activities") a1.setActivities();
+        if (reason === "empty desktop of the user")
+        {
+            a1.close();
+            ws.createDesktop(1, "Mine");
+        }
+        h.flush();
+        const follower = ws.desktops[1];
+        const a2 = maximize("a2");
+        assert.equal(ws.desktops.length, 3);
+        assert.equal(pos(a2), 2);
+        assert.equal(ws.desktops[2], follower, "What followed is pushed on with its desktop");
+    });
+}
+
+test("nothing moves if the new last desktop cannot be created", () => {
+    const { h, ws, home, pos, maximize } = setupRows({ desktopLimit: 3 });
+    const a1 = maximize("a1"), a2 = maximize("a2");
+    assert.deepEqual([pos(a2), pos(a1)], [2, 3]);
+    const a3 = maximize("a3");
+    assert.deepEqual([pos(a2), pos(a1)], [2, 3]);
+    assert.deepEqual(a3.desktops, [home]);
+    assert.equal(ws.desktops.length, 3);
 });
 
 test("the first desktop is not shared", () => {
