@@ -157,10 +157,23 @@ function setup(animationTime = 700, asyncFullscreen = false, config = {})
     };
 }
 
+test("without returnToOriginOnClose closing a window goes to a regular desktop", () => {
+    const h = setup(), ws = h.workspace, home = ws.currentDesktop;
+    h.addWindow("regular");
+    const app = h.addWindow("app");
+    app.setMaximize(true, true);
+    h.flush();
+    const viewer = h.addWindow("viewer", false, "app");
+    viewer.fullScreen = true;
+    h.flush();
+    viewer.close();
+    assert.equal(ws.currentDesktop, home);
+});
+
 for (const mode of ["fullscreen", "maximized"])
 {
     test(`closing a ${mode} window returns to the desktop it came from`, () => {
-        const h = setup(), ws = h.workspace, home = ws.currentDesktop;
+        const h = setup(700, false, { returnToOriginOnClose: true }), ws = h.workspace, home = ws.currentDesktop;
         h.addWindow("regular");
         const app = h.addWindow("app");
         app.setMaximize(true, true);
@@ -183,7 +196,7 @@ for (const mode of ["fullscreen", "maximized"])
 for (const opens of ["maximized", "regular"])
 {
     test(`closing a window of another app that was opened from a dedicated desktop: opens ${opens}`, () => {
-        const h = setup(), ws = h.workspace, home = ws.currentDesktop;
+        const h = setup(700, false, { returnToOriginOnClose: true }), ws = h.workspace, home = ws.currentDesktop;
         h.addWindow("regular");
         const app = h.addWindow("app");
         app.setMaximize(true, true);
@@ -207,7 +220,7 @@ for (const opens of ["maximized", "regular"])
 }
 
 test("closing a window whose origin is being removed goes to a regular desktop", () => {
-    const h = setup(), ws = h.workspace, home = ws.currentDesktop;
+    const h = setup(700, false, { returnToOriginOnClose: true }), ws = h.workspace, home = ws.currentDesktop;
     h.addWindow("regular");
     const app = h.addWindow("app");
     app.setMaximize(true, true);
@@ -227,7 +240,7 @@ test("closing a window whose origin is being removed goes to a regular desktop",
 });
 
 test("closing a window on an adopted drop target goes to a regular desktop", () => {
-    const h = setup(), ws = h.workspace, home = ws.currentDesktop;
+    const h = setup(700, false, { returnToOriginOnClose: true }), ws = h.workspace, home = ws.currentDesktop;
     h.addWindow("regular");
     const app = h.addWindow("app");
     app.setMaximize(true, true);
@@ -250,7 +263,7 @@ test("closing a window on an adopted drop target goes to a regular desktop", () 
 });
 
 test("closing a window whose origin is gone goes to a regular desktop", () => {
-    const h = setup(), ws = h.workspace, home = ws.currentDesktop;
+    const h = setup(700, false, { returnToOriginOnClose: true }), ws = h.workspace, home = ws.currentDesktop;
     h.addWindow("regular");
     const app = h.addWindow("app");
     app.setMaximize(true, true);
@@ -905,8 +918,6 @@ for (const delay of [0, 700])
         first.setMaximize(true, true);
         h.flush();
         const other = h.workspace.currentDesktop;
-        // Maximized from the regular desktop, which is gone when it closes.
-        h.workspace.currentDesktop = regular;
         second.setMaximize(true, true);
         h.flush();
         h.workspace.removeDesktop(regular);

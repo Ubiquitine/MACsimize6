@@ -5,6 +5,7 @@
 const handleFullscreen      = readConfig("handleFullscreen", true);
 const handleMaximized       = readConfig("handleMaximized", true);
 const closeEmptyAfterDrag   = readConfig("closeEmptyAfterDrag", false);
+const returnToOriginOnClose = readConfig("returnToOriginOnClose", false);
 const moveToLast            = readConfig("moveToLast", false);
 const enableIfOnlyOne       = readConfig("enableIfOnlyOne", false);
 const enablePanelVisibility = readConfig("enablePanelVisibility", false);
@@ -568,8 +569,10 @@ function cleanupClosedWindow(window)
         if (wasCurrent)
         {
             // An origin that is about to be removed is no place to return to.
-            const origin = workspace.desktops.find(d =>
-                d.id === state.originDesktopId && !pendingDesktopRemovals.has(d.id));
+            const origin = returnToOriginOnClose
+                ? workspace.desktops.find(d =>
+                    d.id === state.originDesktopId && !pendingDesktopRemovals.has(d.id))
+                : null;
 
             workspace.currentDesktop = origin || workspace.desktops[getUnmanagedDesktopNumber()];
         }
