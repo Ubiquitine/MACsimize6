@@ -1,9 +1,11 @@
 //
 // Configuration
 //
-// KWin does not reload a script when its settings change. The settings are
-// therefore read again whenever KWin has read its own configuration anew,
-// which the settings dialog makes it do.
+// KWin does not reload a script when its settings change, and it does not
+// tell the script either. The settings are therefore read again whenever
+// KWin has read its own configuration anew, and KWin is asked to do that
+// when a window of System Settings closes, because the settings dialog only
+// writes the configuration file.
 //
 
 let handleFullscreen;
@@ -1030,6 +1032,19 @@ function dedicationSettings()
     return [handleFullscreen, handleMaximized, enableIfOnlyOne].join();
 }
 
+// The applications that show the settings dialog.
+const settingsWindowClasses = ["systemsettings", "org.kde.systemsettings", "kcmshell6"];
+
+function settingsWindowClosed(window)
+{
+    if (!settingsWindowClasses.includes(getWindowClass(window)))
+        return;
+
+    // This makes KWin read its configuration file again and load scripts
+    // that were enabled in the meantime. Scripts that run are left alone.
+    callDBus("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "start", reloadConfig);
+}
+
 function reloadConfig()
 {
     const dedication = dedicationSettings();
@@ -1223,9 +1238,13 @@ function install()
 
     });
 
-    // The settings dialog makes KWin read its configuration again.
+    // Changed settings: KWin has read its configuration again, or the
+    // settings dialog may just have been closed.
     if (typeof options !== "undefined" && options.configChanged)
         options.configChanged.connect(reloadConfig);
+
+    if (workspace.windowRemoved)
+        workspace.windowRemoved.connect(settingsWindowClosed);
 
     log("Workspace handlers installed.");
 }

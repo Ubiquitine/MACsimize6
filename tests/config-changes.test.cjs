@@ -32,7 +32,7 @@ function setup(config = {}, animationTime = 700)
     let currentDesktop;
     const workspace = {
         desktops: [], screens: Array.from({ length: screenCount }, () => ({})),
-        windowAdded: signal(), windowActivated: signal(),
+        windowAdded: signal(), windowActivated: signal(), windowRemoved: signal(),
         desktopsChanged: signal(), currentDesktopChanged: signal(),
         get currentDesktop() { return currentDesktop; },
         set currentDesktop(desktop) {
@@ -81,9 +81,18 @@ function setup(config = {}, animationTime = 700)
     workspace.createDesktop(0, "User desktop");
     workspace.currentDesktop = workspace.desktops[0];
     const options = { configChanged: signal() };
+    // What the settings dialog wrote to the file but KWin has not read yet.
+    const savedToFile = {}, rereads = [];
     const context = vm.createContext({
         workspace, options, KWin: { MaximizeArea: 0 }, print() {},
-        callDBus(...args) { panelCalls.push(args); },
+        // A call with a callback is the request to KWin to read its
+        // configuration file again. Anything else goes to the panels.
+        callDBus(...args) {
+            if (typeof args.at(-1) !== "function") return panelCalls.push(args);
+            rereads.push(args.slice(0, 4).join(" "));
+            Object.assign(config, savedToFile);
+            args.at(-1)();
+        },
         readConfig(key, fallback) {
             return key === "smoothAnimationTime" ? animationTime : (config[key] ?? fallback);
         },
@@ -143,6 +152,10 @@ function setup(config = {}, animationTime = 700)
         // What the settings dialog does: new values, then KWin reads its
         // configuration again.
         reconfigure(changes = {}) { Object.assign(config, changes); options.configChanged.emit(); },
+        // The settings dialog only writes the file.
+        saveInDialog(changes) { Object.assign(savedToFile, changes); },
+        closeWindow(resourceClass) { workspace.windowRemoved.emit({ resourceClass }); },
+        rereads,
         step() { assert.ok(timers.length); timers.shift()(); },
         flush() { while (timers.length) timers.shift()(); }
     };
@@ -462,4 +475,33 @@ test("reading the settings again without a change does nothing", () => {
     h.reconfigure();
     h.flush();
     assert.deepEqual([ws.desktops.length, h.panelCalls.length, w.desktops[0]], before);
+});
+
+test("settings saved in the dialog apply when the window of System Settings closes", () => {
+    const h = setup({ screenCount: 2 });
+    const first = h.addWindow("first");
+    first.setMaximize(true, true);
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 2);
+    first.setMaximize(false, false);
+    h.flush();
+    h.saveInDialog({ enableIfOnlyOne: true });
+    first.setMaximize(true, true);
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 2, "KWin has not read the file yet");
+    first.setMaximize(false, false);
+    h.flush();
+    h.closeWindow("systemsettings");
+    assert.deepEqual(h.rereads, ["org.kde.KWin /Scripting org.kde.kwin.Scripting start"]);
+    first.setMaximize(true, true);
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 1, "Now the setting is in effect");
+});
+
+test("closing any other window does not make KWin read its configuration", () => {
+    const h = setup();
+    h.saveInDialog({ handleMaximized: false });
+    h.closeWindow("konsole");
+    h.addWindow("app").close();
+    assert.deepEqual(h.rereads, []);
 });
