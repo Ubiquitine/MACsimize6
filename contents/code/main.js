@@ -1151,8 +1151,9 @@ function isOnlyOwner(desktop, window)
 // When the script starts, a maximized or fullscreen window is taken to be on
 // its dedicated desktop if no other window can own that desktop, and the
 // desktop is named after a window on it and is not the first one. This
-// restores the dedicated desktops after the script was reloaded, which
-// happens whenever its settings change. Returns whether the desktop was taken.
+// restores the dedicated desktops after the script was reloaded: KWin was
+// restarted, or the script was disabled and enabled again, which is what it
+// takes to apply changed settings. Returns whether the desktop was taken.
 //
 function adoptExistingDesktop(window)
 {
