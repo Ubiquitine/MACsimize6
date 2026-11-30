@@ -86,8 +86,9 @@ function setup(animationTime = 700, asyncFullscreen = false, config = {})
     };
     workspace.createDesktop(0, "User desktop");
     workspace.currentDesktop = workspace.desktops[0];
+    const options = { configChanged: signal() };
     const context = vm.createContext({
-        workspace, KWin: { MaximizeArea: 0 }, print() {},
+        workspace, options, KWin: { MaximizeArea: 0 }, print() {},
         callDBus(...args) { panelCalls.push(args); },
         readConfig(key, fallback) {
             return key === "smoothAnimationTime" ? animationTime : (config[key] ?? fallback);
@@ -150,6 +151,9 @@ function setup(animationTime = 700, asyncFullscreen = false, config = {})
     }
     return {
         workspace, addWindow, panelCalls,
+        // What the settings dialog does: new values, then KWin reads its
+        // configuration again.
+        reconfigure(changes = {}) { Object.assign(config, changes); options.configChanged.emit(); },
         get locked() { return vm.runInContext("Boolean(panelVisibilityLock)", context); },
         get pendingTimers() { return vm.runInContext("pendingTimers.size", context); },
         step() { assert.ok(timers.length); timers.shift()(); },

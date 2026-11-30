@@ -1,18 +1,51 @@
 //
 // Configuration
 //
+// KWin does not reload a script when its settings change. The settings are
+// therefore read again whenever KWin has read its own configuration anew,
+// which the settings dialog makes it do.
+//
 
-const handleFullscreen      = readConfig("handleFullscreen", true);
-const handleMaximized       = readConfig("handleMaximized", true);
-const closeEmptyAfterDrag   = readConfig("closeEmptyAfterDrag", false);
-const returnToOriginOnClose = readConfig("returnToOriginOnClose", false);
-const moveToLast            = readConfig("moveToLast", false);
-const enableIfOnlyOne       = readConfig("enableIfOnlyOne", false);
-const enablePanelVisibility = readConfig("enablePanelVisibility", false);
-const exclusiveDesktops     = readConfig("exclusiveDesktops", true);
-const useAbsoluteEnds      = readConfig("useAbsoluteEnds", false);
-const smoothAnimationTime   = readConfig("smoothAnimationTime", 700);
-const debugMode             = readConfig("debugMode", false);
+let handleFullscreen;
+let handleMaximized;
+let closeEmptyAfterDrag;
+let returnToOriginOnClose;
+let moveToLast;
+let enableIfOnlyOne;
+let enablePanelVisibility;
+let exclusiveDesktops;
+let useAbsoluteEnds;
+let smoothAnimationTime;
+let debugMode;
+let alwaysSkippedWindows;
+
+function loadConfig()
+{
+    handleFullscreen      = readConfig("handleFullscreen", true);
+    handleMaximized       = readConfig("handleMaximized", true);
+    closeEmptyAfterDrag   = readConfig("closeEmptyAfterDrag", false);
+    returnToOriginOnClose = readConfig("returnToOriginOnClose", false);
+    moveToLast            = readConfig("moveToLast", false);
+    enableIfOnlyOne       = readConfig("enableIfOnlyOne", false);
+    enablePanelVisibility = readConfig("enablePanelVisibility", false);
+    exclusiveDesktops     = readConfig("exclusiveDesktops", true);
+    useAbsoluteEnds       = readConfig("useAbsoluteEnds", false);
+    smoothAnimationTime   = readConfig("smoothAnimationTime", 700);
+    debugMode             = readConfig("debugMode", false);
+
+    const configSkippedWindows =
+        readConfig(
+            "SkipWindows",
+            "lattedock, latte-dock, org.kde.spectacle, spectacle, org.kde.yakuake"
+        )
+        .toString()
+        .toLowerCase()
+        .replace(/\r?\n/g, ",")
+        .split(/\s*,\s*/)
+        .filter(s => s.length > 0);
+
+    alwaysSkippedWindows = systemSkippedWindows.concat(configSkippedWindows);
+}
 
 
 //
@@ -77,19 +110,7 @@ const systemSkippedWindows = [
     "krunner"
 ];
 
-const configSkippedWindows =
-    readConfig(
-        "SkipWindows",
-        "lattedock, latte-dock, org.kde.spectacle, spectacle, org.kde.yakuake"
-    )
-    .toString()
-    .toLowerCase()
-    .replace(/\r?\n/g, ",")
-    .split(/\s*,\s*/)
-    .filter(s => s.length > 0);
-
-const alwaysSkippedWindows =
-    systemSkippedWindows.concat(configSkippedWindows);
+loadConfig();
 
 //
 // Window state
@@ -734,11 +755,14 @@ function adoptableDropDesktop(window, state)
 function watchDrag(window, state)
 {
     window.interactiveMoveResizeStarted.connect(function() {
-        if (window.move && window.desktops.length === 1)
+        if ((handleMaximized || closeEmptyAfterDrag) &&
+            window.move && window.desktops.length === 1)
+        {
             state.drag = {
                 from: window.desktops[0].id,
                 maximized: state.maximizedMode === MAXIMIZED
             };
+        }
     });
 
     window.interactiveMoveResizeFinished.connect(function() {
@@ -895,16 +919,20 @@ function installWindowHandlers(window)
 
     setTracked(window, true);
 
-    if ((handleMaximized || closeEmptyAfterDrag) && window.interactiveMoveResizeStarted)
+    // The handlers are installed whatever the settings are and look at them
+    // when they run, because the settings can change later.
+    if (window.interactiveMoveResizeStarted)
         watchDrag(window, getState(window));
 
     //
     // Maximization
     //
-    if (handleMaximized &&
-        window.maximizable)
+    if (window.maximizable)
     {
         window.maximizedAboutToChange.connect(function(mode) {
+
+            if (!handleMaximized)
+                return;
 
             logWindow(window,
                 "maximizedAboutToChange(" + mode + ")");
@@ -923,12 +951,12 @@ function installWindowHandlers(window)
     //
     // Fullscreen
     //
-    if (handleFullscreen &&
-        window.fullScreenable)
+    if (window.fullScreenable)
     {
         window.fullScreenChanged.connect(function() {
 
-            fullScreenChanged(window);
+            if (handleFullscreen)
+                fullScreenChanged(window);
 
         });
     }
@@ -936,15 +964,11 @@ function installWindowHandlers(window)
     //
     // Caption changes
     //
-    if ((handleFullscreen && window.fullScreenable) ||
-        (handleMaximized && window.maximizable))
-    {
-        window.captionChanged.connect(function() {
+    window.captionChanged.connect(function() {
 
-            windowCaptionChanged(window);
+        windowCaptionChanged(window);
 
-        });
-    }
+    });
 
     //
     // Window closed
@@ -967,11 +991,14 @@ function updatePanelVisibility()
     if (panelVisibilityLock)
         return;
 
-    let panelVisibility =
-    isManagedDesktop(workspace.currentDesktop)
-        ? "dodgewindows"
-        : "none";
+    setPanelVisibility(
+        isManagedDesktop(workspace.currentDesktop)
+            ? "dodgewindows"
+            : "none");
+}
 
+function setPanelVisibility(panelVisibility)
+{
     if (panelVisibility === lastPanelMode)
         return;
 
@@ -991,6 +1018,47 @@ function updatePanelVisibility()
         "evaluateScript",
         script
     );
+}
+
+//
+// Changed settings
+//
+
+// The settings that decide which windows have a dedicated desktop.
+function dedicationSettings()
+{
+    return [handleFullscreen, handleMaximized, enableIfOnlyOne].join();
+}
+
+function reloadConfig()
+{
+    const dedication = dedicationSettings();
+    const panels = enablePanelVisibility;
+
+    loadConfig();
+    log("Settings read again.");
+
+    // Without the setting the panels are left alone, so show them once more.
+    if (enablePanelVisibility && !panels)
+        updatePanelVisibility();
+    else if (panels && !enablePanelVisibility && lastPanelMode === "dodgewindows")
+        setPanelVisibility("none");
+
+    if (dedication === dedicationSettings())
+        return;
+
+    // Windows get or lose their dedicated desktop according to the new
+    // settings. What was not handled before is looked at afresh.
+    for (const window of workspace.windowList())
+    {
+        const state = findState(window);
+
+        if (!state || !state.tracked)
+            continue;
+
+        state.maximizedMode = handleMaximized && isWindowMaximized(window) ? MAXIMIZED : 0;
+        evaluateWindow(window);
+    }
 }
 
 //
@@ -1154,6 +1222,10 @@ function install()
             updatePanelVisibility();
 
     });
+
+    // The settings dialog makes KWin read its configuration again.
+    if (typeof options !== "undefined" && options.configChanged)
+        options.configChanged.connect(reloadConfig);
 
     log("Workspace handlers installed.");
 }

@@ -80,8 +80,9 @@ function setup(config = {}, animationTime = 700)
     };
     workspace.createDesktop(0, "User desktop");
     workspace.currentDesktop = workspace.desktops[0];
+    const options = { configChanged: signal() };
     const context = vm.createContext({
-        workspace, KWin: { MaximizeArea: 0 }, print() {},
+        workspace, options, KWin: { MaximizeArea: 0 }, print() {},
         callDBus(...args) { panelCalls.push(args); },
         readConfig(key, fallback) {
             return key === "smoothAnimationTime" ? animationTime : (config[key] ?? fallback);
@@ -139,6 +140,9 @@ function setup(config = {}, animationTime = 700)
     }
     return {
         workspace, addWindow, panelCalls,
+        // What the settings dialog does: new values, then KWin reads its
+        // configuration again.
+        reconfigure(changes = {}) { Object.assign(config, changes); options.configChanged.emit(); },
         step() { assert.ok(timers.length); timers.shift()(); },
         flush() { while (timers.length) timers.shift()(); }
     };
@@ -317,4 +321,145 @@ test("exclusiveDesktops=false lets an unrelated window share the dedicated deskt
     const dedicated = h.workspace.currentDesktop;
     const other = h.addWindow("other");
     assert.equal(other.desktops[0], dedicated, "Unrelated window stays by default when not exclusive");
+});
+
+//
+// 5) settings changed while the script runs
+//
+
+const panelMode = h => h.panelCalls.length ? h.panelCalls.at(-1).at(-1).match(/hiding = "(\w+)"/)[1] : null;
+
+test("enableIfOnlyOne switched on while running keeps the next window in place", () => {
+    const h = setup({ screenCount: 2 });
+    const first = h.addWindow("first");
+    first.setMaximize(true, true);
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 2);
+    h.reconfigure({ enableIfOnlyOne: true });
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 2, "The desktop that exists stays");
+    assert.equal(first.desktops[0], h.workspace.desktops[1]);
+    h.workspace.currentDesktop = h.workspace.desktops[0];
+    const second = h.addWindow("second");
+    second.setMaximize(true, true);
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 2, "No dedicated desktop on multiple monitors");
+    assert.equal(second.desktops[0], h.workspace.desktops[0]);
+});
+
+test("enableIfOnlyOne switched off while running gives a maximized window its desktop", () => {
+    const h = setup({ enableIfOnlyOne: true, screenCount: 2 });
+    const w = h.addWindow("app");
+    w.setMaximize(true, true);
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 1);
+    h.reconfigure({ enableIfOnlyOne: false });
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 2);
+    assert.equal(w.desktops[0], h.workspace.desktops[1]);
+});
+
+for (const kind of ["Maximized", "Fullscreen"])
+{
+    const enter = w => kind === "Maximized" ? w.setMaximize(true, true) : (w.fullScreen = true);
+    const leave = w => kind === "Maximized" ? w.setMaximize(false, false) : (w.fullScreen = false);
+
+    test(`handle${kind} switched off while running returns the window to a regular desktop`, () => {
+        const h = setup(), regular = h.workspace.currentDesktop;
+        const w = h.addWindow("app");
+        enter(w);
+        h.flush();
+        assert.equal(h.workspace.desktops.length, 2);
+        h.reconfigure({ ["handle" + kind]: false });
+        h.flush();
+        assert.deepEqual(h.workspace.desktops, [regular]);
+        assert.deepEqual(w.desktops, [regular]);
+        leave(w);
+        enter(w);
+        h.flush();
+        assert.deepEqual(h.workspace.desktops, [regular], "And it is not handled anymore");
+    });
+
+    test(`handle${kind} switched on while running gives the window its desktop`, () => {
+        const h = setup({ ["handle" + kind]: false });
+        const w = h.addWindow("app");
+        enter(w);
+        h.flush();
+        assert.equal(h.workspace.desktops.length, 1);
+        h.reconfigure({ ["handle" + kind]: true });
+        h.flush();
+        assert.equal(h.workspace.desktops.length, 2);
+        assert.equal(w.desktops[0], h.workspace.desktops[1]);
+        leave(w);
+        h.flush();
+        assert.equal(h.workspace.desktops.length, 1, "And it is handled from now on");
+    });
+}
+
+test("exclusiveDesktops switched off while running lets the next window share the dedicated desktop", () => {
+    const h = setup();
+    const w = h.addWindow("app");
+    w.setMaximize(true, true);
+    h.flush();
+    const dedicated = w.desktops[0];
+    h.reconfigure({ exclusiveDesktops: false });
+    const other = h.addWindow("other");
+    assert.deepEqual(other.desktops, [dedicated]);
+});
+
+test("moveToLast switched on while running appends the next dedicated desktop", () => {
+    const h = setup(), ws = h.workspace, regular = ws.currentDesktop;
+    const first = h.addWindow("first");
+    first.setMaximize(true, true);
+    h.flush();
+    h.reconfigure({ moveToLast: true });
+    ws.currentDesktop = regular;
+    const second = h.addWindow("second");
+    second.setMaximize(true, true);
+    h.flush();
+    assert.deepEqual([first.desktops[0], second.desktops[0]], [ws.desktops[1], ws.desktops[2]]);
+});
+
+test("a window class added to SkipWindows while running is skipped from then on", () => {
+    const h = setup();
+    h.reconfigure({ SkipWindows: "player" });
+    const w = h.addWindow("player");
+    w.setMaximize(true, true);
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 1);
+});
+
+test("enablePanelVisibility switched on while running hides the panel on a dedicated desktop", () => {
+    const h = setup();
+    const w = h.addWindow("app");
+    w.setMaximize(true, true);
+    h.flush();
+    assert.equal(panelMode(h), null);
+    h.reconfigure({ enablePanelVisibility: true });
+    assert.equal(panelMode(h), "dodgewindows");
+});
+
+test("enablePanelVisibility switched off while running shows the panel again and leaves it alone", () => {
+    const h = setup({ enablePanelVisibility: true }), ws = h.workspace, regular = ws.currentDesktop;
+    const w = h.addWindow("app");
+    w.setMaximize(true, true);
+    h.flush();
+    assert.equal(panelMode(h), "dodgewindows");
+    h.reconfigure({ enablePanelVisibility: false });
+    assert.equal(panelMode(h), "none");
+    const calls = h.panelCalls.length;
+    ws.currentDesktop = regular;
+    ws.currentDesktop = w.desktops[0];
+    assert.equal(h.panelCalls.length, calls);
+});
+
+test("reading the settings again without a change does nothing", () => {
+    const h = setup({ enablePanelVisibility: true, screenCount: 2, enableIfOnlyOne: true }), ws = h.workspace;
+    const w = h.addWindow("app");
+    w.setMaximize(true, true);
+    h.flush();
+    const before = [ws.desktops.length, h.panelCalls.length, w.desktops[0]];
+    h.reconfigure();
+    h.flush();
+    assert.deepEqual([ws.desktops.length, h.panelCalls.length, w.desktops[0]], before);
 });
