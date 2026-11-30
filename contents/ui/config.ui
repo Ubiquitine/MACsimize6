@@ -145,6 +145,17 @@ will be created after the very last desktop.</string>
       </item>
 
       <item>
+       <widget class="QCheckBox" name="kcfg_returnToOriginOnClose">
+        <property name="text">
+         <string>When a maximized or fullscreen window is closed, return to the desktop it came from</string>
+        </property>
+        <property name="toolTip">
+         <string>Otherwise closing it switches to the nearest regular desktop.</string>
+        </property>
+       </widget>
+      </item>
+
+      <item>
        <widget class="QCheckBox" name="kcfg_exclusiveDesktops">
         <property name="text">
          <string>Dedicated desktops are exclusive</string>
