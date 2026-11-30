@@ -4,7 +4,7 @@
 // exercise at their defaults:
 //   1. handleMaximized / handleFullscreen toggles
 //   2. moveToLast desktop positioning
-//   3. enableIfOnlyOne multi-monitor skip
+//   3. enableIfOnlyOne multi-monitor skip, also when screens come and go
 //   4. exclusiveDesktops unrelated-window relocation
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -23,8 +23,9 @@ function signal()
 }
 
 // config keys are read from `config`; smoothAnimationTime is always honored;
-// screenCount controls workspace.screens.length.
-function setup(config = {}, animationTime = 700)
+// screenCount controls workspace.screens.length, setScreens changes it later.
+// prepare is called with addWindow before the script starts.
+function setup(config = {}, animationTime = 700, prepare = null)
 {
     const timers = [], windows = [], deleted = new Set(), panelCalls = [];
     const screenCount = config.screenCount ?? 1;
@@ -34,6 +35,7 @@ function setup(config = {}, animationTime = 700)
         desktops: [], screens: Array.from({ length: screenCount }, () => ({})),
         windowAdded: signal(), windowActivated: signal(),
         desktopsChanged: signal(), currentDesktopChanged: signal(),
+        screensChanged: signal(), activeWindow: null,
         get currentDesktop() { return currentDesktop; },
         set currentDesktop(desktop) {
             assert.ok(this.desktops.includes(desktop), "Invalid current desktop");
@@ -88,9 +90,10 @@ function setup(config = {}, animationTime = 700)
         },
         QTimer: class {
             constructor() { this.timeout = signal(); }
-            start() { timers.push(() => this.timeout.emit()); }
+            start() { timers.push(Object.assign(() => this.timeout.emit(), { interval: this.interval })); }
         }
     });
+    if (prepare) prepare(addWindow);
     vm.runInContext(source, context);
     function addWindow(id, skipTaskbar = false)
     {
@@ -115,6 +118,7 @@ function setup(config = {}, animationTime = 700)
             },
             maximizedAboutToChange: signal(), minimizedChanged: signal(),
             fullScreenChanged: signal(), captionChanged: signal(), closed: signal(),
+            move: false, interactiveMoveResizeStarted: signal(), interactiveMoveResizeFinished: signal(),
             get desktops() { return desktops; },
             set desktops(value) {
                 assert.ok(!closed, "Moving a closed window");
@@ -140,7 +144,12 @@ function setup(config = {}, animationTime = 700)
     return {
         workspace, addWindow, panelCalls,
         step() { assert.ok(timers.length); timers.shift()(); },
-        flush() { while (timers.length) timers.shift()(); }
+        flush() { while (timers.length) timers.shift()(); },
+        setScreens(count) {
+            workspace.screens = Array.from({ length: count }, () => ({}));
+            workspace.screensChanged.emit();
+        },
+        timerIntervals() { return timers.map(timer => timer.interval); }
     };
 }
 
@@ -292,6 +301,333 @@ test("enableIfOnlyOne=false ignores the monitor count", () => {
     w.setMaximize(true, true);
     h.flush();
     assert.equal(h.workspace.desktops.length, 2, "Dedicated desktop created regardless of screens");
+});
+
+// Two maximized windows on a single screen: [regular, a, b].
+function twoDedicated(config = {}, animationTime = 700)
+{
+    const h = setup({ enableIfOnlyOne: true, ...config }, animationTime);
+    const regular = h.workspace.currentDesktop;
+    const a = h.addWindow("a");
+    a.setMaximize(true, true);
+    h.flush();
+    h.workspace.currentDesktop = regular;
+    const b = h.addWindow("b");
+    b.setMaximize(true, true);
+    h.flush();
+    h.workspace.currentDesktop = regular;
+    assert.deepEqual(h.workspace.desktops, [regular, b.desktops[0], a.desktops[0]]);
+    return { h, regular, a, b };
+}
+
+test("a second screen takes the dedicated desktops away", () => {
+    const { h, regular, a, b } = twoDedicated();
+    h.workspace.currentDesktop = a.desktops[0];
+    h.workspace.activeWindow = a;
+    h.setScreens(2);
+    h.flush();
+    assert.deepEqual(h.workspace.desktops, [regular], "Both dedicated desktops are removed");
+    assert.deepEqual(a.desktops, [regular]);
+    assert.deepEqual(b.desktops, [regular]);
+    assert.equal(a.maximizeMode, 3, "The windows stay maximized");
+    assert.equal(b.maximizeMode, 3);
+    assert.equal(h.workspace.currentDesktop, regular);
+    h.setScreens(3);
+    h.flush();
+    assert.deepEqual(h.workspace.desktops, [regular], "A third screen changes nothing");
+});
+
+test("without an active window the workspace shows a regular desktop when the desktops go away", () => {
+    const { h, regular, a } = twoDedicated();
+    h.workspace.currentDesktop = a.desktops[0];
+    h.setScreens(2);
+    h.step();
+    assert.equal(h.workspace.currentDesktop, regular, "Not the desktop that is about to be removed");
+    assert.equal(h.workspace.activeWindow, null);
+    h.flush();
+    assert.deepEqual(h.workspace.desktops, [regular]);
+    assert.equal(h.workspace.currentDesktop, regular);
+});
+
+test("the desktops go away without an animation as well", () => {
+    const { h, regular, a, b } = twoDedicated({}, 0);
+    h.workspace.currentDesktop = a.desktops[0];
+    h.setScreens(2);
+    h.flush();
+    assert.deepEqual(h.workspace.desktops, [regular]);
+    assert.deepEqual(a.desktops, [regular]);
+    assert.deepEqual(b.desktops, [regular]);
+    assert.equal(h.workspace.currentDesktop, regular);
+});
+
+test("the windows give up their desktops at once, without waiting for the screens to settle", () => {
+    const { h } = twoDedicated();
+    h.setScreens(2);
+    assert.deepEqual(h.timerIntervals(), [1]);
+});
+
+test("back on a single screen the maximized windows get their desktops again", () => {
+    const { h, regular, a, b } = twoDedicated();
+    h.setScreens(2);
+    h.flush();
+    h.setScreens(1);
+    assert.equal(h.workspace.desktops.length, 1, "Nothing happens before the screens have settled");
+    assert.deepEqual(h.timerIntervals(), [2000]);
+    h.flush();
+    assert.deepEqual(h.workspace.desktops, [regular, a.desktops[0], b.desktops[0]]);
+    assert.notEqual(a.desktops[0], regular);
+    assert.notEqual(b.desktops[0], regular);
+    assert.notEqual(a.desktops[0], b.desktops[0]);
+    assert.equal(h.workspace.currentDesktop, regular, "Without an active window the desktop shown stays");
+});
+
+test("a window maximized while several screens are in use gets its desktop on a single screen", () => {
+    const h = setup({ enableIfOnlyOne: true, screenCount: 2 });
+    const regular = h.workspace.currentDesktop;
+    const w = h.addWindow("app");
+    w.setMaximize(true, true);
+    const small = h.addWindow("small");
+    const popup = h.addWindow("popup", true);
+    popup.setMaximize(true, true);
+    h.flush();
+    h.setScreens(1);
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 2);
+    assert.notEqual(w.desktops[0], regular);
+    assert.deepEqual(small.desktops, [regular], "A window that is not maximized stays");
+    assert.deepEqual(popup.desktops, [regular], "A window the script does not handle stays");
+});
+
+test("a window that was maximized before the script started gets its desktop on a single screen", () => {
+    let old;
+    const h = setup({ enableIfOnlyOne: true, screenCount: 2 }, 700, addWindow => {
+        old = addWindow("old");
+        old.setMaximize(true, true);
+    });
+    const regular = h.workspace.currentDesktop;
+    h.setScreens(1);
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 2);
+    assert.notEqual(old.desktops[0], regular);
+});
+
+test("a fullscreen window follows the number of screens too", () => {
+    const h = setup({ enableIfOnlyOne: true });
+    const regular = h.workspace.currentDesktop;
+    const w = h.addWindow("video");
+    w.fullScreen = true;
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 2);
+    h.setScreens(2);
+    h.flush();
+    assert.deepEqual(h.workspace.desktops, [regular]);
+    assert.equal(w.fullScreen, true, "The window stays fullscreen");
+    h.setScreens(1);
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 2);
+    assert.notEqual(w.desktops[0], regular);
+});
+
+// KWin activates another window when it is made to show another desktop.
+function passFocusOn(h, window)
+{
+    h.workspace.currentDesktopChanged.connect(() => { h.workspace.activeWindow = window; });
+}
+
+test("the workspace stays with the active window when the desktops come back", () => {
+    const { h, a, b } = twoDedicated();
+    h.setScreens(2);
+    h.flush();
+    h.workspace.activeWindow = a;
+    passFocusOn(h, b);
+    h.setScreens(1);
+    h.flush();
+    assert.equal(h.workspace.currentDesktop, a.desktops[0]);
+    assert.notEqual(a.desktops[0], b.desktops[0]);
+    assert.equal(h.workspace.activeWindow, a, "The window is active again");
+});
+
+test("the workspace stays with the active window when the desktops go away", () => {
+    const h = setup({ enableIfOnlyOne: true });
+    const first = h.workspace.currentDesktop;
+    const a = h.addWindow("a");
+    a.setMaximize(true, true);
+    h.flush();
+    // A second regular desktop after the dedicated one, with its own maximized window.
+    h.workspace.createDesktop(2, "Second");
+    const second = h.workspace.desktops[2];
+    h.workspace.currentDesktop = second;
+    const b = h.addWindow("b");
+    b.setMaximize(true, true);
+    h.flush();
+    assert.deepEqual(h.workspace.desktops, [first, a.desktops[0], second, b.desktops[0]]);
+    h.workspace.currentDesktop = a.desktops[0];
+    h.workspace.activeWindow = a;
+    passFocusOn(h, b);
+    h.setScreens(2);
+    h.flush();
+    assert.deepEqual(h.workspace.desktops, [first, second]);
+    assert.deepEqual(a.desktops, [first], "Each window returns to the regular desktop before its own");
+    assert.deepEqual(b.desktops, [second]);
+    assert.equal(h.workspace.currentDesktop, first, "The active window is shown");
+    assert.equal(h.workspace.activeWindow, a, "The window is active again");
+});
+
+test("the active window keeps the desktop shown if it is on several desktops", () => {
+    const h = setup({ enableIfOnlyOne: true, screenCount: 2 });
+    const first = h.workspace.currentDesktop;
+    h.workspace.createDesktop(1, "Second");
+    const second = h.workspace.desktops[1];
+    h.workspace.currentDesktop = second;
+    const pinned = h.addWindow("pinned");
+    pinned.desktops = [first, second];
+    const w = h.addWindow("app");
+    w.setMaximize(true, true);
+    h.workspace.activeWindow = pinned;
+    h.setScreens(1);
+    h.flush();
+    assert.deepEqual(h.workspace.desktops, [first, second, w.desktops[0]]);
+    assert.equal(h.workspace.currentDesktop, second);
+});
+
+test("the desktops only come back once the screens have been left alone", () => {
+    const h = setup({ enableIfOnlyOne: true, screenCount: 2 });
+    const w = h.addWindow("app");
+    w.setMaximize(true, true);
+    h.flush();
+    h.setScreens(1);
+    h.setScreens(2);
+    h.setScreens(1);
+    h.step();
+    assert.equal(h.workspace.desktops.length, 1, "The first change is not the last one");
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 2);
+});
+
+test("a screen that is gone only for a moment changes nothing", () => {
+    const h = setup({ enableIfOnlyOne: true, screenCount: 2 });
+    const w = h.addWindow("app");
+    w.setMaximize(true, true);
+    h.flush();
+    let changes = 0;
+    h.workspace.desktopsChanged.connect(() => ++changes);
+    h.setScreens(1);
+    h.setScreens(2);
+    h.flush();
+    assert.equal(changes, 0, "No desktop may be created for the moment with one screen");
+    assert.equal(h.workspace.desktops.length, 1);
+});
+
+test("a second screen that is there only for a moment takes the desktops away and brings them back", () => {
+    const { h, regular, a, b } = twoDedicated();
+    h.setScreens(2);
+    h.step();
+    h.setScreens(1);
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 3);
+    assert.notEqual(a.desktops[0], regular);
+    assert.notEqual(b.desktops[0], regular);
+});
+
+test("a change of the screens that leaves their number alone changes nothing", () => {
+    const config = { enableIfOnlyOne: true, desktopLimit: 1 };
+    const h = setup(config);
+    const w = h.addWindow("app");
+    w.setMaximize(true, true);
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 1, "The desktop limit keeps the window where it is");
+    config.desktopLimit = Infinity;
+    h.setScreens(1);
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 1);
+});
+
+test("a minimized window gets no desktop when the screens change", () => {
+    const h = setup({ enableIfOnlyOne: true, screenCount: 2 });
+    const regular = h.workspace.currentDesktop;
+    const w = h.addWindow("app");
+    w.setMaximize(true, true);
+    w.minimized = true;
+    w.minimizedChanged.emit();
+    h.setScreens(1);
+    h.flush();
+    assert.deepEqual(h.workspace.desktops, [regular]);
+});
+
+test("enableIfOnlyOne=false ignores screens that come and go", () => {
+    const h = setup();
+    const w = h.addWindow("app");
+    w.setMaximize(true, true);
+    h.flush();
+    const dedicated = w.desktops[0];
+    h.setScreens(2);
+    assert.deepEqual(h.timerIntervals(), [], "Nothing is even scheduled");
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 2);
+    assert.deepEqual(w.desktops, [dedicated]);
+    h.setScreens(1);
+    h.flush();
+    assert.equal(h.workspace.desktops.length, 2);
+    assert.deepEqual(w.desktops, [dedicated]);
+});
+
+test("a window maximized before the screens have settled waits with the others", () => {
+    const h = setup({ enableIfOnlyOne: true, screenCount: 2 });
+    const regular = h.workspace.currentDesktop;
+    const a = h.addWindow("a");
+    a.setMaximize(true, true);
+    h.setScreens(1);
+    const b = h.addWindow("b");
+    b.setMaximize(true, true);
+    assert.deepEqual(h.workspace.desktops, [regular], "Not before the screens have settled");
+    h.flush();
+    assert.deepEqual(h.workspace.desktops, [regular, a.desktops[0], b.desktops[0]]);
+    assert.notEqual(a.desktops[0], b.desktops[0]);
+});
+
+test("a window that kept its desktop because it was being dragged keeps where it came from", () => {
+    const h = setup({ enableIfOnlyOne: true, returnToOriginOnClose: true, exclusiveDesktops: false });
+    const regular = h.workspace.currentDesktop;
+    const c = h.addWindow("c");
+    c.setMaximize(true, true);
+    h.flush();
+    // d is maximized from the desktop of c, and is being dragged while a
+    // second screen comes and goes.
+    const d = h.addWindow("d");
+    d.setMaximize(true, true);
+    h.flush();
+    const own = d.desktops[0];
+    d.move = true;
+    d.interactiveMoveResizeStarted.emit();
+    h.setScreens(2);
+    h.flush();
+    assert.deepEqual(h.workspace.desktops, [regular, own], "Only the window that is not dragged gives up its desktop");
+    h.setScreens(1);
+    h.flush();
+    assert.deepEqual(h.workspace.desktops, [regular, own, c.desktops[0]]);
+    h.workspace.currentDesktop = own;
+    d.close();
+    h.flush();
+    assert.equal(h.workspace.currentDesktop, c.desktops[0], "It came from the desktop of c, not from the one shown");
+});
+
+test("windows that get their desktops back come from the desktop that was shown", () => {
+    const { h, regular, a, b } = twoDedicated({ returnToOriginOnClose: true }), second = (() => {
+        h.workspace.createDesktop(0, "First");
+        return regular;
+    })();
+    const first = h.workspace.desktops[0];
+    h.setScreens(2);
+    h.flush();
+    assert.deepEqual(h.workspace.desktops, [first, second]);
+    assert.deepEqual(b.desktops, [second]);
+    h.setScreens(1);
+    h.flush();
+    assert.deepEqual(h.workspace.desktops, [first, second, a.desktops[0], b.desktops[0]]);
+    h.workspace.currentDesktop = b.desktops[0];
+    b.close();
+    h.flush();
+    assert.equal(h.workspace.currentDesktop, second, "Not the desktop of the window handled before it");
 });
 
 //

@@ -19,6 +19,7 @@ Imitates the way macOS handles maximized and full-screened windows.
 * **Dialog & Toolbar Support**: Related windows (dialogs, toolbars, etc.) are automatically moved to the same desktop as their parent window.
 * **Context Menu Safety**: Popup menus and context menus (e.g., Dolphin's right-click menu) stay on their current desktop to prevent KWin crashes.
 * **Skip List Support**: Applications in the skip list are exempt from all rules and can open freely on any desktop.
+* **Single screen only (optional)**: With "Only enable on single-monitor systems", windows have dedicated desktops only while a single screen is in use. As soon as a second screen is in use, maximized and full-screened windows go back to a regular desktop and stay maximized. Once a single screen is left again, they get their dedicated desktops back. The active window stays in view and keeps the focus both times.
 
 ### Behavior Logic:
 1. When a window is maximized, a new virtual desktop is created after the current one, and the window is moved to it
