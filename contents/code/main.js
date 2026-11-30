@@ -975,6 +975,21 @@ function shiftWindows(chain, target)
     return free;
 }
 
+// Whether a window that is on none of the activities has the desktop as its
+// dedicated one.
+function isDedicatedElsewhere(desktop, activities)
+{
+    for (const [windowId, state] of savedData)
+    {
+        if (state.dedicatedDesktop &&
+            state.dedicatedDesktop.id === desktop.id &&
+            !isOnActivities(windowId, activities))
+            return true;
+    }
+
+    return false;
+}
+
 // Returns the desktop that becomes the window's dedicated desktop, after
 // making room for it if necessary, or null if there is none.
 function takeDesktopInRow(window)
@@ -988,6 +1003,13 @@ function takeDesktopInRow(window)
 
     if (before)
         return before;
+
+    // Nothing that another activity has follows, so a desktop can be
+    // inserted as usual without leaving that activity a gap.
+    const activities = getActivities(window);
+
+    if (!desktops.slice(index).some(desktop => isDedicatedElsewhere(desktop, activities)))
+        return createManagedDesktop(window);
 
     const plan = planShift(window, index);
 
