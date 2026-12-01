@@ -91,8 +91,9 @@ function setup(animationTime = 700, asyncFullscreen = false, config = {})
     };
     workspace.createDesktop(0, "User desktop");
     workspace.currentDesktop = workspace.desktops[0];
+    const options = { configChanged: signal() };
     const context = vm.createContext({
-        workspace, KWin: { MaximizeArea: 0 }, print() {},
+        workspace, options, KWin: { MaximizeArea: 0 }, print() {},
         callDBus(...args) { panelCalls.push(args); },
         readConfig(key, fallback) {
             return key === "smoothAnimationTime" ? animationTime : (config[key] ?? fallback);
@@ -163,6 +164,9 @@ function setup(animationTime = 700, asyncFullscreen = false, config = {})
     }
     return {
         workspace, addWindow, panelCalls,
+        // What the settings dialog does: new values, then KWin reads its
+        // configuration again.
+        reconfigure(changes = {}) { Object.assign(config, changes); options.configChanged.emit(); },
         get locked() { return vm.runInContext("Boolean(panelVisibilityLock)", context); },
         get pendingTimers() { return vm.runInContext("pendingTimers.size", context); },
         step() { assert.ok(timers.length); timers.shift()(); },
@@ -631,6 +635,78 @@ test("a fullscreen window shares a desktop, too", () => {
     h.flush();
     assert.deepEqual(b.desktops, [home]);
     assert.deepEqual(ws.desktops, [home, a.desktops[0]]);
+});
+
+test("reuseOtherActivityDesktops switched off while running gives every window a desktop of its own", () => {
+    const { h, ws, maximize } = setupRows();
+    const a = maximize("a");
+    ws.setActivity("B");
+    const b = maximize("b");
+    assert.deepEqual(b.desktops, a.desktops);
+    h.reconfigure({ reuseOtherActivityDesktops: false });
+    h.flush();
+    assert.equal(ws.desktops.length, 3);
+    assert.notDeepEqual(b.desktops, a.desktops);
+    assert.deepEqual([a.maximizeMode, b.maximizeMode], [3, 3]);
+});
+
+test("reuseOtherActivityDesktops switched on while running shares desktops from then on", () => {
+    const { h, ws, maximize } = setupRows({ reuseOtherActivityDesktops: false });
+    const a = maximize("a");
+    ws.setActivity("B");
+    const b = maximize("b");
+    assert.equal(ws.desktops.length, 3);
+    h.reconfigure({ reuseOtherActivityDesktops: true });
+    const c = maximize("c");
+    assert.equal(ws.desktops.length, 3, "No desktop is added");
+    assert.deepEqual(b.desktops, a.desktops, "The window that was there moves on to the desktop of the other activity");
+    assert.equal(c.desktops[0], ws.desktops[1]);
+});
+
+test("another setting changed while running leaves shared desktops alone", () => {
+    const { h, ws, maximize } = setupRows({ returnToOriginOnClose: true });
+    const a1 = maximize("a1"), a2 = maximize("a2");
+    ws.setActivity("B");
+    const b1 = maximize("b1");
+    // b2 is maximized from the desktop of b1.
+    const b2 = h.addWindow("b2", false, "b1");
+    b2.setMaximize(true, true);
+    h.flush();
+    assert.deepEqual([b1.desktops, b2.desktops], [a2.desktops, a1.desktops]);
+    h.reconfigure({ debugMode: true });
+    h.flush();
+    assert.equal(ws.desktops.length, 3);
+    assert.deepEqual([b1.desktops, b2.desktops], [a2.desktops, a1.desktops]);
+    ws.currentDesktop = b2.desktops[0];
+    b2.close();
+    h.flush();
+    assert.equal(ws.currentDesktop, b1.desktops[0], "b2 still knows where it came from");
+});
+
+test("reuseOtherActivityDesktops switched on while running follows a window that was there before to another activity", () => {
+    const { h, ws, maximize } = setupRows({ reuseOtherActivityDesktops: false });
+    const a = maximize("a");
+    h.reconfigure({ reuseOtherActivityDesktops: true });
+    ws.setActivity("B");
+    const b = maximize("b");
+    assert.deepEqual(b.desktops, a.desktops);
+    a.setActivities("B");
+    h.flush();
+    assert.equal(ws.desktops.length, 3, "Its desktop is taken in the activity it joins");
+    assert.notDeepEqual(a.desktops, b.desktops);
+});
+
+test("reuseOtherActivityDesktops switched on while running names a shared desktop after the window of the current activity", () => {
+    const { h, ws, maximize } = setupRows({ reuseOtherActivityDesktops: false });
+    h.reconfigure({ reuseOtherActivityDesktops: true });
+    const a = maximize("a");
+    const shared = a.desktops[0];
+    ws.setActivity("B");
+    const b = maximize("b");
+    assert.deepEqual(b.desktops, [shared]);
+    assert.equal(shared.name, "b");
+    ws.setActivity("A");
+    assert.equal(shared.name, "a");
 });
 
 test("without reuseOtherActivityDesktops activities make no difference", () => {
