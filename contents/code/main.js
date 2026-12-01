@@ -1120,6 +1120,69 @@ function compactRow(activities)
         updatePanelVisibility();
 }
 
+// Dedicated desktops are named after their window. A desktop with any other
+// name is one the user set up.
+function isNamedAfterWindow(desktop)
+{
+    return workspace.windowList().some(window =>
+        isOnDesktop(window, desktop.id) && String(window.caption) === desktop.name);
+}
+
+// Whether the window is the only one in its activities that the desktop can
+// be dedicated to. Regular windows that may open on a dedicated desktop are
+// allowed next to it: those of the same app, or any if desktops are not
+// exclusive.
+function isOnlyOwner(desktop, window)
+{
+    const activities = getActivities(window);
+    const windowClass = getWindowClass(window);
+
+    return !workspace.windowList().some(other =>
+        other.internalId !== window.internalId &&
+        !other.desktopWindow &&
+        !other.dock &&
+        isOnDesktop(other, desktop.id) &&
+        shareActivity(getActivities(other), activities) &&
+        (wantsDedicatedDesktop(other) ||
+         (exclusiveDesktops && getWindowClass(other) !== windowClass)));
+}
+
+//
+// When the script starts, a maximized or fullscreen window is taken to be on
+// its dedicated desktop if no other window can own that desktop, and the
+// desktop is named after a window on it and is not the first one. This
+// restores the dedicated desktops after the script was reloaded: KWin was
+// restarted, or the script was disabled and enabled again, which is what it
+// takes to apply changed settings. Returns whether the desktop was taken.
+//
+function adoptExistingDesktop(window)
+{
+    const state = findState(window);
+
+    if (!state || window.minimized || window.desktops.length !== 1 ||
+        !wantsDedicatedDesktop(window) ||
+        (enableIfOnlyOne && workspace.screens.length > 1))
+    {
+        return false;
+    }
+
+    const desktop = window.desktops[0];
+
+    if (isFirstDesktop(desktop) || !isNamedAfterWindow(desktop) || !isOnlyOwner(desktop, window))
+        return false;
+
+    logWindow(window, "Keeping its desktop as dedicated desktop.");
+
+    if (handleMaximized && isWindowMaximized(window))
+        state.maximizedMode = MAXIMIZED;
+
+    state.resourceClass = getWindowClass(window);
+    state.dedicatedDesktop = desktop;
+    updateDedicatedDesktopName(window);
+
+    return true;
+}
+
 function watchDrag(window, state)
 {
     window.interactiveMoveResizeStarted.connect(function() {
@@ -1500,6 +1563,14 @@ function install()
 
         installWindowHandlers(window);
     }
+
+    let adopted = false;
+
+    for (const window of workspace.windowList())
+        adopted = adoptExistingDesktop(window) || adopted;
+
+    if (adopted && enablePanelVisibility)
+        updatePanelVisibility();
 
     //
     // Activated windows
