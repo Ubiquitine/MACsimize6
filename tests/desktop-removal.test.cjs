@@ -91,8 +91,6 @@ function setup(animationTime = 700, asyncFullscreen = false, config = {})
     };
     workspace.createDesktop(0, "User desktop");
     workspace.currentDesktop = workspace.desktops[0];
-    // Desktops and windows that exist before the script starts.
-    if (config.before) config.before(workspace, addWindow);
     const context = vm.createContext({
         workspace, KWin: { MaximizeArea: 0 }, print() {},
         callDBus(...args) { panelCalls.push(args); },
@@ -104,6 +102,8 @@ function setup(animationTime = 700, asyncFullscreen = false, config = {})
             start() { timers.push(() => this.timeout.emit()); }
         }
     });
+    // Desktops and windows that exist before the script starts.
+    if (config.before) config.before(workspace, addWindow);
     vm.runInContext(source, context);
     function addWindow(id, skipTaskbar = false, resourceClass = id, maximized = false)
     {
