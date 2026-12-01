@@ -22,35 +22,6 @@ let smoothAnimationTime;
 let debugMode;
 let alwaysSkippedWindows;
 
-function loadConfig()
-{
-    handleFullscreen      = readConfig("handleFullscreen", true);
-    handleMaximized       = readConfig("handleMaximized", true);
-    reuseOtherActivityDesktops = readConfig("reuseOtherActivityDesktops", false);
-    closeEmptyAfterDrag   = readConfig("closeEmptyAfterDrag", false);
-    returnToOriginOnClose = readConfig("returnToOriginOnClose", false);
-    moveToLast            = readConfig("moveToLast", false);
-    enableIfOnlyOne       = readConfig("enableIfOnlyOne", false);
-    enablePanelVisibility = readConfig("enablePanelVisibility", false);
-    exclusiveDesktops     = readConfig("exclusiveDesktops", true);
-    useAbsoluteEnds       = readConfig("useAbsoluteEnds", false);
-    smoothAnimationTime   = readConfig("smoothAnimationTime", 700);
-    debugMode             = readConfig("debugMode", false);
-
-    const configSkippedWindows =
-        readConfig(
-            "SkipWindows",
-            "lattedock, latte-dock, org.kde.spectacle, spectacle, org.kde.yakuake"
-        )
-        .toString()
-        .toLowerCase()
-        .replace(/\r?\n/g, ",")
-        .split(/\s*,\s*/)
-        .filter(s => s.length > 0);
-
-    alwaysSkippedWindows = systemSkippedWindows.concat(configSkippedWindows);
-}
-
 
 //
 // Globals
@@ -117,6 +88,35 @@ const systemSkippedWindows = [
     "org.kde.plasmashell",
     "krunner"
 ];
+
+function loadConfig()
+{
+    handleFullscreen      = readConfig("handleFullscreen", true);
+    handleMaximized       = readConfig("handleMaximized", true);
+    reuseOtherActivityDesktops = readConfig("reuseOtherActivityDesktops", false);
+    closeEmptyAfterDrag   = readConfig("closeEmptyAfterDrag", false);
+    returnToOriginOnClose = readConfig("returnToOriginOnClose", false);
+    moveToLast            = readConfig("moveToLast", false);
+    enableIfOnlyOne       = readConfig("enableIfOnlyOne", false);
+    enablePanelVisibility = readConfig("enablePanelVisibility", false);
+    exclusiveDesktops     = readConfig("exclusiveDesktops", true);
+    useAbsoluteEnds       = readConfig("useAbsoluteEnds", false);
+    smoothAnimationTime   = readConfig("smoothAnimationTime", 700);
+    debugMode             = readConfig("debugMode", false);
+
+    const configSkippedWindows =
+        readConfig(
+            "SkipWindows",
+            "lattedock, latte-dock, org.kde.spectacle, spectacle, org.kde.yakuake"
+        )
+        .toString()
+        .toLowerCase()
+        .replace(/\r?\n/g, ",")
+        .split(/\s*,\s*/)
+        .filter(s => s.length > 0);
+
+    alwaysSkippedWindows = systemSkippedWindows.concat(configSkippedWindows);
+}
 
 loadConfig();
 
