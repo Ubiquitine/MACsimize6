@@ -30,6 +30,9 @@ let alwaysSkippedWindows;
 let lastPanelMode = "";
 let panelVisibilityLock = 0;
 
+// The number of screens the script goes by. See "Screens".
+let settledScreenCount = workspace.screens.length;
+
 //
 // Constants
 //
@@ -245,11 +248,13 @@ function getWindowClass(window)
     return window.resourceClass.toString().toLowerCase();
 }
 
-function getUnmanagedDesktopNumber()
+// The regular desktop before the given desktop, which is the one shown unless
+// stated otherwise.
+function getUnmanagedDesktopNumber(from = workspace.currentDesktop)
 {
     if (!useAbsoluteEnds)
     {
-        for (let i = workspace.currentDesktop.x11DesktopNumber - 2; i >= 0; i--)
+        for (let i = from.x11DesktopNumber - 2; i >= 0; i--)
         {
             if (!isManagedDesktop(workspace.desktops[i]))
                 return i;
@@ -574,13 +579,6 @@ function moveToDesktop(window, newDesktop, oldDesktop) {
 
 function moveToNewDesktop(window)
 {
-    if (enableIfOnlyOne &&
-        workspace.screens.length > 1)
-    {
-        logWindow(window, "Skipping because multiple monitors are connected.");
-        return;
-    }
-
     const state = getState(window);
 
     if (state.dedicatedDesktop)
@@ -653,7 +651,9 @@ function moveToNewDesktop(window)
     }
 }
 
-function restoreDesktop(window)
+// The window goes back to the regular desktop before the given desktop, or
+// before the one shown.
+function restoreDesktop(window, from)
 {
     const state = getState(window);
 
@@ -672,7 +672,7 @@ function restoreDesktop(window)
 
     try
     {
-        const desktop = workspace.desktops[getUnmanagedDesktopNumber()];
+        const desktop = workspace.desktops[getUnmanagedDesktopNumber(from)];
 
         //
         // Clear our state first so recursive events
@@ -1283,6 +1283,21 @@ function evaluateWindow(window)
     }
 
     //
+    // No window has a dedicated desktop while more screens
+    // are in use than the script is limited to.
+    //
+    if (isDedicationSuspended())
+    {
+        logWindow(window, "Skipping because multiple monitors are connected.");
+
+        // A window that still has a dedicated desktop gives it up.
+        if (isManaged(window))
+            restoreDesktop(window, state.dedicatedDesktop);
+
+        return;
+    }
+
+    //
     // Fullscreen has highest priority.
     //
     if (handleFullscreen && window.fullScreen)
@@ -1310,6 +1325,122 @@ function evaluateWindow(window)
         workspace.raiseWindow(window);
     }
 
+}
+
+//
+// Screens
+//
+
+// enableIfOnlyOne limits the script to a single screen. While more are in
+// use, no window has a dedicated desktop. Windows give up their desktops as
+// soon as a second screen is in use, and get them back once the screens have
+// been left alone for the settle time, in milliseconds: a screen that goes to
+// sleep or wakes up, and a dock that is plugged in, take the other screens
+// away for a moment. settledScreenCount is the number of screens that this
+// has arrived at.
+const screenSettleTime = 2000;
+
+// Counts the changes, so that only the last one of a series is acted on.
+let screenChanges = 0;
+
+// Whether windows have to do without dedicated desktops for now.
+function isDedicationSuspended()
+{
+    return enableIfOnlyOne && settledScreenCount > 1;
+}
+
+// The desktop the window is on, or is being moved to.
+function destinationOf(window)
+{
+    const state = findState(window);
+
+    // While it is being moved, the window is on all desktops.
+    if (state && state.moveDestinationId !== null)
+        return workspace.desktops.find(desktop => desktop.id === state.moveDestinationId) || null;
+
+    // A window on several desktops has no desktop of its own to show.
+    return window.desktops.length === 1 ? window.desktops[0] : null;
+}
+
+// Looks at every window again, because whether windows have a dedicated
+// desktop has changed for all of them at once. A window that gives up its
+// desktop goes back to the regular desktop before it. Afterwards the active
+// window is shown and active as before or, if there is none, the workspace
+// shows the desktop it showed.
+function evaluateAllWindows()
+{
+    // The desktop may be removed in the course of this, and KWin activates
+    // another window with every desktop it is made to show.
+    const shownId = workspace.currentDesktop.id;
+    const active = workspace.activeWindow;
+    const origin = originAt(workspace.currentDesktop);
+
+    for (const window of workspace.windowList())
+    {
+        const state = findState(window);
+
+        // Only windows the script handles.
+        if (!state || !state.tracked)
+            continue;
+
+        const wasManaged = isManaged(window);
+
+        // What was not handled before is looked at afresh.
+        state.maximizedMode = handleMaximized && isWindowMaximized(window) ? MAXIMIZED : 0;
+        evaluateWindow(window);
+
+        // The windows come from the desktop that was shown, not from the
+        // desktop of the window handled before them.
+        if (!wasManaged && isManaged(window))
+            setOrigin(state, origin);
+    }
+
+    // Show the window that was active, wherever it is now, or else the
+    // desktop that was shown.
+    const desktop = (active && destinationOf(active)) ||
+                    workspace.desktops.find(d => d.id === shownId);
+
+    // A desktop that is gone, or about to go, cannot be shown.
+    if (!desktop || pendingDesktopRemovals.has(desktop.id))
+        return;
+
+    workspace.currentDesktop = desktop;
+
+    // Give the focus back.
+    if (active)
+        workspace.activeWindow = active;
+}
+
+function screensChanged()
+{
+    // Without the setting the screens make no difference.
+    if (!enableIfOnlyOne)
+    {
+        settledScreenCount = workspace.screens.length;
+        return;
+    }
+
+    const change = ++screenChanges;
+
+    // With several screens, act as soon as KWin is done with the change.
+    // With a single one, wait until the screens have settled.
+    delayedCall(workspace.screens.length > 1 ? 1 : screenSettleTime, function() {
+
+        // The screens have changed again in the meantime.
+        if (change !== screenChanges)
+            return;
+
+        const before = settledScreenCount;
+        settledScreenCount = workspace.screens.length;
+
+        // Only one screen becoming several, or several becoming one, matters.
+        if ((before > 1) !== (settledScreenCount > 1))
+        {
+            log("Screens changed. Looking at all windows again.");
+            evaluateAllWindows();
+        }
+
+    });
 }
 
 //
@@ -1615,6 +1746,10 @@ function reloadConfig()
 function install()
 {
     log("Installing workspace handlers.");
+
+    // Screens that come and go, see "Screens".
+    if (workspace.screensChanged)
+        workspace.screensChanged.connect(screensChanged);
 
     let currentDesktopId = workspace.currentDesktop.id;
 
